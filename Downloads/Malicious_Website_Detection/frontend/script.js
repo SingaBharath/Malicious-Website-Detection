@@ -27,11 +27,17 @@ document.addEventListener('DOMContentLoaded', () => {
         urlInput.style.borderColor = '';
     }
 
-    // Basic client-side URL format check
+    // Basic client-side URL format check (accepts http/https or bare domain.tld URLs)
     function isValidURL(string) {
+        const trimmed = string.trim();
+        if (!trimmed || /\s/.test(trimmed)) return false;
+        const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed);
+        if (!hasScheme && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return false;
+        const candidate = hasScheme ? trimmed : (trimmed.includes('.') ? `http://${trimmed}` : '');
+        if (!candidate) return false;
         try {
-            const url = new URL(string);
-            return url.protocol === 'http:' || url.protocol === 'https:';
+            const url = new URL(candidate);
+            return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname.includes('.');
         } catch (_) {
             return false;
         }
@@ -51,7 +57,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         if (!isValidURL(url)) {
-            showInputError('Please enter a valid URL starting with https:// or http:// — e.g., https://google.com');
+            showInputError('Please enter a valid URL (e.g., https://google.com or example.com/path)');
             return;
         }
 
@@ -101,8 +107,19 @@ document.addEventListener('DOMContentLoaded', () => {
         const desc  = data.is_safe
             ? 'No malicious activity detected.'
             : `Classified as ${data.prediction.toUpperCase()}.`;
-
-        resultStatus.innerHTML = `<h2>${title}</h2><p>${desc}</p>`;
+        resultStatus.innerHTML = '';
+        const h2 = document.createElement('h2');
+        h2.textContent = title;
+        const pDesc = document.createElement('p');
+        pDesc.textContent = desc;
+        resultStatus.appendChild(h2);
+        resultStatus.appendChild(pDesc);
+        if (data.note) {
+            const pNote = document.createElement('p');
+            pNote.className = 'scan-note';
+            pNote.textContent = data.note;
+            resultStatus.appendChild(pNote);
+        }
 
         let displayScore = data.is_safe
             ? (data.class_probabilities['benign'] * 100)

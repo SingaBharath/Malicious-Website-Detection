@@ -1,15 +1,40 @@
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-import joblib
-import pandas as pd
-import uvicorn
 import os
 import re
-import httpx
+import socket
+import sys
+from typing import Dict, Optional
 from urllib.parse import urlparse
 
-app = FastAPI()
+import joblib
+import numpy as np
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from features import (
+    FEATURE_NAMES,
+    detect_high_precision_threat,
+    extract_features,
+    is_trusted_domain,
+    normalize_and_parse,
+)
+
+try:
+    import httpx
+except ImportError:
+    httpx = None
+
+FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+MODEL_PATH = os.path.join(BASE_DIR, "model.pkl")
+ENCODER_PATH = os.path.join(BASE_DIR, "label_encoder.pkl")
+
+app = FastAPI(title="Malicious Website Detection API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -19,240 +44,330 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Load model and encoder
-model_path   = "model.pkl"
-encoder_path = "label_encoder.pkl"
-
-if os.path.exists(model_path) and os.path.exists(encoder_path):
-    model         = joblib.load(model_path)
-    label_encoder = joblib.load(encoder_path)
+if os.path.exists(MODEL_PATH) and os.path.exists(ENCODER_PATH):
+    model_bundle = joblib.load(MODEL_PATH)
+    label_encoder = joblib.load(ENCODER_PATH)
 else:
-    model         = None
+    model_bundle = None
     label_encoder = None
 
-# -------------------------------------------------------
-# Trusted domains — always return Safe
-# -------------------------------------------------------
-TRUSTED_DOMAINS = [
-    'google.com','google.co.in','google.co.uk','googleapis.com',
-    'youtube.com','youtu.be','ytimg.com',
-    'gmail.com','googlemail.com','accounts.google.com',
-    'microsoft.com','outlook.com','live.com','hotmail.com','office.com',
-    'apple.com','icloud.com','appleid.apple.com',
-    'bing.com','yahoo.com','yahoo.co.in','duckduckgo.com',
-    'facebook.com','fb.com','messenger.com','fbcdn.net',
-    'instagram.com','twitter.com','x.com','t.co',
-    'linkedin.com','pinterest.com','reddit.com','redd.it',
-    'tiktok.com','snapchat.com','whatsapp.com','telegram.org',
-    'github.com','gitlab.com','stackoverflow.com','npmjs.com',
-    'vercel.app','netlify.app','heroku.com','railway.app',
-    'amazon.com','amazon.in','flipkart.com','myntra.com',
-    'ebay.com','walmart.com','meesho.com','ajio.com','nykaa.com',
-    'wikipedia.org','bbc.com','cnn.com','ndtv.com',
-    'timesofindia.com','thehindu.com','indiatoday.in',
-    'paypal.com','razorpay.com','paytm.com','phonepe.com',
-    'coursera.org','udemy.com','edx.org','khanacademy.org',
-    'nptel.ac.in','swayam.gov.in','moodle.org',
-    'netflix.com','spotify.com','hotstar.com','primevideo.com',
-    'gov.in','nic.in','uidai.gov.in','incometax.gov.in',
-    'openai.com','anthropic.com','gemini.google.com',
-    'canva.com','figma.com','notion.so','slack.com','zoom.us',
-    'dropbox.com','drive.google.com','docs.google.com',
-]
-
-# -------------------------------------------------------
-# Suspicious TLDs commonly used in free phishing domains
-# -------------------------------------------------------
-SUSPICIOUS_TLDS = ['.tk', '.ml', '.ga', '.cf', '.gq', '.pw', '.top', '.xyz', '.click', '.loan']
-
-# -------------------------------------------------------
-# Suspicious keywords in URL
-# -------------------------------------------------------
-SUSPICIOUS_KEYWORDS = [
-    'login', 'verify', 'secure', 'update', 'confirm', 'account',
-    'banking', 'signin', 'paypal', 'ebay', 'amazon', 'apple',
-    'microsoft', 'support', 'helpdesk', 'password', 'credential',
-    'wallet', 'blockchain', 'bitcoin', 'crypto', 'free-money',
-    'winner', 'prize', 'lucky', 'claim', 'reward'
-]
+_FEATURE_INDEX = {name: i for i, name in enumerate(FEATURE_NAMES)}
+_VALID_SCHEME_RE = re.compile(r"^https?://", re.IGNORECASE)
+_ANY_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+_BARE_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_DOMAIN_OR_IP_RE = re.compile(
+    r"^(?:"
+    r"(?:\d{1,3}\.){3}\d{1,3}"  # IPv4
+    r"|localhost"
+    r"|(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}"  # Domain
+    r")$"
+)
 
 
 class URLRequest(BaseModel):
     url: str
 
 
+def normalize_input_url(raw_url: str) -> Optional[str]:
+    """Validate and normalize user-entered URLs (supports optional scheme for domain.tld URLs)."""
+    url = raw_url.strip().strip("'\"")
+    if not url or any(ch.isspace() for ch in url):
+        return None
+    if _ANY_SCHEME_RE.match(url):
+        if not _VALID_SCHEME_RE.match(url):
+            return None
+        candidate = url
+    elif _BARE_SCHEME_RE.match(url):
+        # Reject non-HTTP schemes like javascript:alert(1) or mailto:a@b.com
+        return None
+    else:
+        # Bare domain/URL (e.g. br-icloud.com.br or mp3raid.com/music/file.html)
+        if "." not in url:
+            return None
+        candidate = "http://" + url
+
+    try:
+        parsed = urlparse(candidate)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return None
+        hostname = parsed.hostname
+        if not hostname:
+            return None
+        if _DOMAIN_OR_IP_RE.match(hostname):
+            if hostname.count(".") == 3 and all(p.isdigit() for p in hostname.split(".")):
+                if not all(0 <= int(p) <= 255 for p in hostname.split(".")):
+                    return None
+            return url
+        return None
+    except Exception:
+        return None
+
+
 def is_valid_url(url: str) -> bool:
-    """Check if input is a properly formatted URL."""
-    url = url.strip()
-    pattern = re.compile(
-        r'^(https?://)'
-        r'([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)'
-        r'+[a-zA-Z]{2,}'
-        r'(/.*)?$',
-        re.IGNORECASE
-    )
-    if not pattern.match(url):
-        return False
+    """Validate that input is a properly formatted URL."""
+    return normalize_input_url(url) is not None
+
+
+def _has_internet_dns() -> bool:
+    """Check whether DNS resolution works in the current runtime environment."""
     try:
-        parsed = urlparse(url)
-        return all([parsed.scheme in ('http', 'https'), parsed.netloc])
-    except Exception:
+        socket.getaddrinfo("cloudflare.com", None)
+        return True
+    except OSError:
         return False
 
 
-def is_trusted(url: str) -> bool:
-    """Check if URL is a known trusted domain."""
-    try:
-        hostname = urlparse(url.lower()).netloc.replace('www.', '')
-    except Exception:
-        return False
-    for domain in TRUSTED_DOMAINS:
-        if hostname == domain or hostname.endswith('.' + domain):
-            return True
-    return False
-
-
-def check_url_live(url: str):
+def check_url_live(url: str) -> str:
     """
-    Try to reach the URL.
-    Returns: 'reachable', 'not_found', or 'unknown'
+    Check if the target URL is reachable on the internet.
+    Returns: 'reachable', 'not_found', or 'unknown'.
     """
     try:
-        with httpx.Client(timeout=6, follow_redirects=True,
-                          headers={'User-Agent': 'Mozilla/5.0'}) as client:
+        hostname = urlparse(url).hostname
+    except Exception:
+        return "unknown"
+
+    if not hostname:
+        return "not_found"
+
+    # DNS check first
+    try:
+        socket.getaddrinfo(hostname, None)
+    except OSError:
+        # Distinguish genuine non-existent domain from offline sandbox/network
+        return "not_found" if _has_internet_dns() else "unknown"
+
+    if httpx is None:
+        return "reachable"
+
+    try:
+        with httpx.Client(
+            timeout=5,
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; URLScanner/2.0)"},
+        ) as client:
             resp = client.head(url)
-            if resp.status_code < 400:
-                return 'reachable'
-            elif resp.status_code in (404, 410):
-                return 'not_found'
-            else:
-                return 'reachable'  # site exists, might just be method-restricted
+            if resp.status_code in (404, 410):
+                # Some servers reject HEAD with 404/405; verify with GET headers only
+                with client.stream("GET", url) as get_resp:
+                    if get_resp.status_code in (404, 410):
+                        return "not_found"
+                    return "reachable"
+            return "reachable"
     except httpx.ConnectError:
-        return 'not_found'   # DNS failed / server refused
+        return "not_found" if _has_internet_dns() else "unknown"
     except httpx.TimeoutException:
-        return 'unknown'     # Slow site — can't determine
+        return "unknown"
     except Exception:
-        return 'unknown'
+        return "unknown"
 
 
-def has_suspicious_patterns(url: str) -> bool:
-    """Check for known phishing URL patterns."""
-    url_lower = url.lower()
-    # IP address instead of domain
-    if re.search(r'https?://\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}', url_lower):
-        return True
-    # Suspicious TLD
-    try:
-        tld = '.' + urlparse(url_lower).netloc.split('.')[-1].split(':')[0]
-        if tld in SUSPICIOUS_TLDS:
-            return True
-    except Exception:
-        pass
-    # Too many subdomains (e.g. paypal.com.login.verify.evil.com)
-    try:
-        netloc = urlparse(url_lower).netloc
-        if netloc.count('.') >= 4:
-            return True
-    except Exception:
-        pass
-    # Suspicious keywords in path/domain
-    suspicious_count = sum(1 for kw in SUSPICIOUS_KEYWORDS if kw in url_lower)
-    if suspicious_count >= 2:
-        return True
-    return False
+def _predict_with_model(url: str) -> Dict:
+    """Run the hybrid TF-IDF + HistGradientBoosting ensemble."""
+    tok_text, num_vec = extract_features(url)
+
+    if isinstance(model_bundle, dict) and model_bundle.get("version") == 2:
+        vec = model_bundle["vectorizer"]
+        text_clf = model_bundle["text_clf"]
+        num_clf = model_bundle["num_clf"]
+        w_txt, w_num = model_bundle.get("weights", (0.40, 0.60))
+
+        x_txt = vec.transform([tok_text])
+        x_num = np.array([num_vec], dtype=np.float32)
+
+        p_txt = text_clf.predict_proba(x_txt)[0]
+        p_num = num_clf.predict_proba(x_num)[0]
+        probs = w_txt * p_txt + w_num * p_num
+    else:
+        # Fallback if an older sklearn estimator is loaded
+        import pandas as pd
+
+        host, path, query, _, _ = normalize_and_parse(url)
+        legacy_df = pd.DataFrame([{
+            "url_length": len(url),
+            "num_dots": url.count("."),
+            "num_hyphens": url.count("-"),
+            "num_slashes": url.count("/"),
+            "num_at_symbols": url.count("@"),
+            "num_question_marks": url.count("?"),
+            "num_equals_signs": url.count("="),
+            "has_http": 1 if "http://" in url else 0,
+            "has_https": 1 if "https://" in url else 0,
+            "digit_count": sum(c.isdigit() for c in url),
+        }])
+        probs = model_bundle.predict_proba(legacy_df)[0]
+
+    classes = list(label_encoder.classes_)
+    class_probs = {cls: float(prob) for cls, prob in zip(classes, probs)}
+    top_idx = int(np.argmax(probs))
+    prediction_label = classes[top_idx]
+
+    return {
+        "prediction": prediction_label,
+        "probs": probs,
+        "class_probs": class_probs,
+        "num_vec": num_vec,
+    }
+
+
+def _has_hard_risk_signal(num_vec) -> bool:
+    """Check whether structural features indicate explicit risk signals."""
+    risk_cols = (
+        "has_at_in_authority",
+        "is_ip",
+        "is_suspicious_tld",
+        "brand_in_subdomain",
+        "brand_spoof_domain",
+        "phish_words_in_host",
+        "high_risk_phish_in_pq",
+        "has_malware_ext",
+        "has_cms_exploit_path",
+        "has_punycode",
+    )
+    return any(num_vec[_FEATURE_INDEX[col]] > 0 for col in risk_cols)
 
 
 @app.post("/api/predict")
 def predict_url(request: URLRequest):
-    if not model or not label_encoder:
+    if not model_bundle or not label_encoder:
         raise HTTPException(status_code=500, detail="Model not loaded.")
 
-    url = request.url.strip()
+    url = normalize_input_url(request.url)
 
-    # ── Step 1: Validate URL format ─────────────────────
-    if not is_valid_url(url):
+    # Step 1: Validate URL format
+    if not url:
         raise HTTPException(
             status_code=400,
-            detail="Please enter a valid URL starting with https:// or http://  (e.g., https://google.com)"
+            detail="Please enter a valid URL (e.g., https://google.com or example.com/path)",
         )
 
-    # ── Step 2: Trusted whitelist ────────────────────────
-    if is_trusted(url):
+    # Step 2: Trusted domain whitelist
+    if is_trusted_domain(url):
         return {
-            "url": url, "prediction": "benign",
-            "threat_score": 0.0, "is_safe": True,
-            "class_probabilities": {"benign":1.0,"phishing":0.0,"defacement":0.0,"malware":0.0},
-            "note": "Verified trusted domain."
+            "url": url,
+            "prediction": "benign",
+            "threat_score": 0.0,
+            "is_safe": True,
+            "class_probabilities": {
+                "benign": 1.0,
+                "phishing": 0.0,
+                "defacement": 0.0,
+                "malware": 0.0,
+            },
+            "note": "Verified trusted domain.",
         }
 
-    # ── Step 3: Check if website actually exists ─────────
-    live_status = check_url_live(url)
-
-    if live_status == 'not_found':
-        raise HTTPException(
-            status_code=404,
-            detail=f"The website '{url}' does not exist or is unreachable. Please check the URL and try again."
-        )
-
-    # ── Step 4: Check for obvious phishing patterns ──────
-    if has_suspicious_patterns(url):
+    # Step 3: High-precision deterministic threat rules (runs before live check so taken-down phishing URLs still flag)
+    rule_hit = detect_high_precision_threat(url)
+    if rule_hit is not None:
+        pred_cls = rule_hit["prediction"]
+        probs = {cls: 0.01 for cls in ("benign", "phishing", "defacement", "malware")}
+        probs["benign"] = 0.04
+        probs[pred_cls] = 0.94
         return {
-            "url": url, "prediction": "phishing",
-            "threat_score": 95.0, "is_safe": False,
-            "class_probabilities": {"benign":0.05,"phishing":0.95,"defacement":0.0,"malware":0.0},
-            "note": "Suspicious URL patterns detected."
+            "url": url,
+            "prediction": pred_cls,
+            "threat_score": 94.0,
+            "is_safe": False,
+            "class_probabilities": probs,
+            "note": rule_hit["reason"],
         }
 
-    # ── Step 5: ML Model prediction ──────────────────────
-    features = {
-        'url_length':          len(url),
-        'num_dots':            url.count('.'),
-        'num_hyphens':         url.count('-'),
-        'num_slashes':         url.count('/'),
-        'num_at_symbols':      url.count('@'),
-        'num_question_marks':  url.count('?'),
-        'num_equals_signs':    url.count('='),
-        'has_http':            1 if 'http://' in url else 0,
-        'has_https':           1 if 'https://' in url else 0,
-        'digit_count':         sum(c.isdigit() for c in url)
+    # Step 4: Hybrid ML Ensemble prediction
+    try:
+        ml_out = _predict_with_model(url)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    prediction_label = ml_out["prediction"]
+    class_probs = ml_out["class_probs"]
+    num_vec = ml_out["num_vec"]
+    benign_prob = class_probs.get("benign", 0.0)
+    max_threat_prob = max(
+        (p for cls, p in class_probs.items() if cls != "benign"), default=0.0
+    )
+
+    # High-confidence ML threats are returned immediately without failing on offline malicious hosts
+    if prediction_label != "benign" and max_threat_prob >= 0.70:
+        return {
+            "url": url,
+            "prediction": prediction_label,
+            "threat_score": float(max(ml_out["probs"]) * 100),
+            "class_probabilities": class_probs,
+            "is_safe": False,
+            "note": f"ML model detected high-confidence {prediction_label} patterns.",
+        }
+
+    # Step 5: Live reachability check (informative) & safe calibration
+    live_url = url if _VALID_SCHEME_RE.match(url) else f"http://{url}"
+    live_status = check_url_live(live_url)
+
+    if live_status == "reachable":
+        note = "Live site verified."
+    elif live_status == "not_found":
+        note = "Domain unreachable or offline; classified from URL structure."
+    else:
+        note = "ML classification complete."
+
+    if prediction_label != "benign":
+        has_risk = _has_hard_risk_signal(num_vec)
+        has_script_ext = num_vec[_FEATURE_INDEX["has_script_ext"]] > 0
+        is_https = url.lower().startswith("https://")
+
+        if (
+            prediction_label == "defacement"
+            and is_https
+            and not has_risk
+            and not has_script_ext
+            and benign_prob >= 0.38
+            and class_probs.get("defacement", 0.0) < 0.65
+        ):
+            prediction_label = "benign"
+            note = "No script or CMS defacement indicators detected."
+        elif (
+            live_status == "reachable"
+            and not has_risk
+            and benign_prob >= 0.35
+            and max_threat_prob < 0.55
+        ):
+            prediction_label = "benign"
+            note = "Live site verified; no high-risk malicious indicators detected."
+
+    threat_score = float(max(ml_out["probs"]) * 100)
+    is_safe = prediction_label == "benign"
+
+    return {
+        "url": url,
+        "prediction": prediction_label,
+        "threat_score": threat_score,
+        "class_probabilities": class_probs,
+        "is_safe": is_safe,
+        "note": note,
     }
 
-    df = pd.DataFrame([features])
 
-    try:
-        prediction_encoded = model.predict(df)[0]
-        prediction_proba   = model.predict_proba(df)[0]
-        prediction_label   = label_encoder.inverse_transform([prediction_encoded])[0]
+@app.get("/")
+def serve_index():
+    index_path = os.path.join(FRONTEND_DIR, "index.html")
+    if os.path.exists(index_path):
+        return FileResponse(index_path)
+    return {"status": "ok", "message": "Malicious Website Detection API is running."}
 
-        class_probs = {
-            label_encoder.inverse_transform([i])[0]: float(prob)
-            for i, prob in enumerate(prediction_proba)
-        }
 
-        benign_prob = class_probs.get('benign', 0)
+@app.get("/style.css")
+def serve_css():
+    css_path = os.path.join(FRONTEND_DIR, "style.css")
+    if os.path.exists(css_path):
+        return FileResponse(css_path, media_type="text/css")
+    raise HTTPException(status_code=404, detail="Not found")
 
-        # If site is LIVE and benign probability is reasonable → treat as safe
-        if live_status == 'reachable' and benign_prob >= 0.30:
-            prediction_label = 'benign'
 
-        # General threshold: if benign >= 45% → safe
-        elif benign_prob >= 0.45:
-            prediction_label = 'benign'
-
-        threat_score = float(max(prediction_proba) * 100)
-        is_safe      = prediction_label == 'benign'
-
-        return {
-            "url":                 url,
-            "prediction":          prediction_label,
-            "threat_score":        threat_score,
-            "class_probabilities": class_probs,
-            "is_safe":             is_safe,
-            "note":                "Live site verified." if live_status == 'reachable' else "Site status unknown."
-        }
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+@app.get("/script.js")
+def serve_js():
+    js_path = os.path.join(FRONTEND_DIR, "script.js")
+    if os.path.exists(js_path):
+        return FileResponse(js_path, media_type="application/javascript")
+    raise HTTPException(status_code=404, detail="Not found")
 
 
 if __name__ == "__main__":
