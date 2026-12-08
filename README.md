@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 # Malicious Website Detection
 
@@ -44,7 +44,7 @@ The system analyzes a given URL using **lexical features** (structural propertie
 
 **Status:** `Research Work`
 
-> This system is the practical implementation of the research. The paper evaluates multiple ML classifiers - including Decision Trees, Random Forests, and others - on a large-scale dataset of 650,000+ URLs, comparing their accuracy, precision, recall, and F1-scores in detecting web-based threats.
+> This system is the practical implementation of the research. The notebook and paper evaluate multiple ML classifiers - **Random Forest** (92.73% test accuracy), **K-Nearest Neighbors** (91.97%), **Logistic Regression** (81.85%), and **Gaussian Naive Bayes** (76.26%) - on the large-scale Kaggle dataset of 650,000+ URLs, and the deployed production pipeline upgrades this to a lightweight **TF-IDF + Logistic Regression & HistGradientBoosting** hybrid ensemble.
 
 </td>
 </tr>
@@ -59,27 +59,27 @@ User inputs URL
       |
       v
 +---------------------+
-|  1. URL Validation  |  -- Rejects non-URL inputs (e.g., random text)
+|  1. URL Validation  |  -- Accepts http(s) & bare domains; rejects invalid text
 +----------+----------+
            |
            v
 +---------------------+
-|  2. Trusted Check   |  -- 50+ known safe domains (Google, Flipkart, etc.)
+|  2. Trusted Check   |  -- Verified official domains (excluding user-hosted subdomains)
 +----------+----------+
            |
            v
 +---------------------+
-|  3. Live URL Check  |  -- Checks if website actually exists on the internet
+|  3. Pattern Rules   |  -- Brand impersonation, '@' auth tricks, IP executables, punycode
 +----------+----------+
            |
            v
 +---------------------+
-|  4. Pattern Check   |  -- IP address URLs, suspicious TLDs, phishing keywords
+|  4. ML Ensemble     |  -- TF-IDF + Logistic Regression & HistGradientBoosting (641K URLs)
 +----------+----------+
            |
            v
 +---------------------+
-|  5. ML Classifier   |  -- Decision Tree trained on 650K+ URLs
+|  5. Live Check      |  -- DNS/HTTP reachability status & uncertainty calibration
 +----------+----------+
            |
            v
@@ -90,24 +90,35 @@ User inputs URL
 
 ## ML Model Details
 
+### Notebook Baseline Comparison (`Malicious_website_Detection.ipynb`)
+
+| Classifier | Training Accuracy | Testing Accuracy |
+|------------|-------------------|------------------|
+| **RandomForestClassifier** (Best Baseline) | 94.57% | **92.73%** |
+| **KNeighborsClassifier** | 92.84% | 91.97% |
+| **LogisticRegression** | 81.87% | 81.85% |
+| **GaussianNB** | 76.43% | 76.26% |
+
+### Production Model (`train_model.py` + `features.py`)
+
 | Property | Value |
 |----------|-------|
-| **Algorithm** | Decision Tree Classifier |
+| **Algorithm** | Hybrid Ensemble: Token TF-IDF + `LogisticRegression` (0.40) & `HistGradientBoostingClassifier` (0.60) |
 | **Dataset** | [Malicious URLs Dataset - Kaggle](https://www.kaggle.com/datasets/sid321axn/malicious-urls-dataset) |
-| **Total Records** | 651,191 URLs |
-| **Model Accuracy** | 92.26% |
-| **Model Size** | ~0.4 MB (Vercel-compatible) |
-| **Features Used** | URL length, dot count, hyphen count, slash count, @ symbols, ?, =, HTTP/HTTPS flag, digit count |
+| **Cleaned Records** | 641,027 unique URLs (repaired swapped tail labels & deduplicated) |
+| **Model Accuracy** | **94.63%** (Macro F1: 0.93) |
+| **Model Size** | 2.94 MB (GitHub & Vercel compatible) |
+| **Features Used** | 55 scheme/`www.`-normalized lexical, structural, entropy, consonant-streak, public-suffix, and brand/phishing features + subdomain/domain/path token TF-IDF |
 
 ### Classification Report
 
 | Class | Precision | Recall | F1-Score |
 |-------|-----------|--------|----------|
-| Benign | 0.94 | 0.97 | 0.96 |
-| Defacement | 0.93 | 0.97 | 0.95 |
-| Malware | 0.94 | 0.89 | 0.91 |
-| Phishing | 0.79 | 0.69 | 0.74 |
-| **Overall** | **0.92** | **0.92** | **0.92** |
+| Benign | 0.94 | 0.99 | 0.96 |
+| Defacement | 0.97 | 0.94 | 0.95 |
+| Malware | 0.99 | 0.93 | 0.96 |
+| Phishing | 0.96 | 0.76 | 0.85 |
+| **Weighted Avg** | **0.95** | **0.95** | **0.94** |
 
 ---
 
@@ -117,11 +128,12 @@ User inputs URL
 Malicious-Website-Detection/
 |
 |-- app.py                             # FastAPI backend with 5-layer detection
-|-- train_model.py                     # ML model training script
+|-- features.py                        # Shared URL normalizer, 55-feature extractor & threat rules
+|-- train_model.py                     # Dataset cleaner & hybrid ML ensemble training script
 |-- Malicious_website_Detection.ipynb  # Full EDA + model comparison notebook
 |-- requirements.txt                   # Python dependencies
 |-- vercel.json                        # Vercel deployment config
-|-- model.pkl                          # Trained Decision Tree model (0.4 MB)
+|-- model.pkl                          # Trained hybrid ensemble bundle (2.94 MB)
 |-- label_encoder.pkl                  # Class label encoder
 |
 +-- frontend/
@@ -177,15 +189,15 @@ Open **http://localhost:8000** in your browser.
 {
   "url": "https://suspicious-paypal-verify.tk/login",
   "prediction": "phishing",
-  "threat_score": 95.0,
+  "threat_score": 94.0,
   "is_safe": false,
   "class_probabilities": {
-    "benign": 0.05,
-    "phishing": 0.95,
-    "defacement": 0.0,
-    "malware": 0.0
+    "benign": 0.04,
+    "phishing": 0.94,
+    "defacement": 0.01,
+    "malware": 0.01
   },
-  "note": "Suspicious URL patterns detected."
+  "note": "Potential brand impersonation detected in domain or subdomain."
 }
 ```
 
@@ -206,11 +218,11 @@ Open **http://localhost:8000** in your browser.
 
 | Layer | Check | Purpose |
 |-------|-------|---------|
-| 1 | **URL Format Validation** | Rejects non-URLs (plain text, keywords) |
-| 2 | **Trusted Domain Whitelist** | 50+ verified safe domains always marked Safe |
-| 3 | **Live URL Reachability** | Checks if website actually exists on internet |
-| 4 | **Suspicious Pattern Analysis** | IP URLs, free bad TLDs (.tk, .ml), phishing keywords |
-| 5 | **ML Model Classification** | Decision Tree on 650K+ URL dataset |
+| 1 | **URL Format Validation** | Accepts `http://`, `https://`, and bare `domain.tld` URLs; rejects plain text |
+| 2 | **Trusted Domain Whitelist** | Verified official domains (excluding user-hosted subdomains) |
+| 3 | **High-Precision Threat Rules** | Brand impersonation, `@` authority tricks, IP executables, suspicious TLDs + phish host, punycode |
+| 4 | **ML Ensemble Classification** | Token TF-IDF + Logistic Regression & HistGradientBoosting on 641K cleaned URLs |
+| 5 | **Live Reachability & Calibration** | Reports DNS/HTTP reachability status and calibrates low-risk borderline predictions |
 
 ---
 
@@ -219,7 +231,7 @@ Open **http://localhost:8000** in your browser.
 | Layer | Technology |
 |-------|-----------|
 | **Backend** | Python, FastAPI, Uvicorn |
-| **ML** | scikit-learn, pandas, joblib |
+| **ML** | scikit-learn, numpy, pandas, joblib |
 | **HTTP Checks** | httpx |
 | **Frontend** | HTML5, CSS3, Vanilla JavaScript |
 | **Hosting** | Vercel |
