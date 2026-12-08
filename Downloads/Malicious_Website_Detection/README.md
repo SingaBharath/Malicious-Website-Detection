@@ -75,7 +75,7 @@ User inputs URL
          │
          ▼
 ┌─────────────────────┐
-│  4. ML Ensemble     │  ── TF-IDF + Logistic Regression & HistGradientBoosting (641K URLs)
+│  4. ML Ensemble     │  ── TF-IDF + Logistic Regression & HistGradientBoosting (651K+ URLs)
 └────────┬────────────┘
          │
          ▼
@@ -106,7 +106,7 @@ User inputs URL
 |----------|-------|
 | **Algorithm** | Hybrid Ensemble: Token TF-IDF + `LogisticRegression` (0.40) & `HistGradientBoostingClassifier` (0.60) |
 | **Dataset** | [Malicious URLs Dataset – Kaggle](https://www.kaggle.com/datasets/sid321axn/malicious-urls-dataset) |
-| **Cleaned Records** | 641,027 unique URLs (repaired swapped tail labels & deduplicated) |
+| **Total Records** | 651,191 URLs (641,027 unique after deduplication & label repair) |
 | **Model Accuracy** | **94.63%** (Macro F1: 0.93) |
 | **Model Size** | 2.94 MB (GitHub & Vercel compatible) |
 | **Features Used** | 55 scheme/`www.`-normalized lexical, structural, entropy, consonant-streak, public-suffix, and brand/phishing features + subdomain/domain/path token TF-IDF |
@@ -222,7 +222,7 @@ Open **http://localhost:8000** in your browser.
 | 1 | **URL Format Validation** | Accepts `http://`, `https://`, and bare `domain.tld` URLs; rejects plain text |
 | 2 | **Trusted Domain Whitelist** | Verified official domains (excluding user-hosted subdomains) |
 | 3 | **High-Precision Threat Rules** | Brand impersonation, `@` authority tricks, IP executables, suspicious TLDs + phish host, punycode |
-| 4 | **ML Ensemble Classification** | Token TF-IDF + Logistic Regression & HistGradientBoosting on 641K cleaned URLs |
+| 4 | **ML Ensemble Classification** | Token TF-IDF + Logistic Regression & HistGradientBoosting on 651,191 URLs |
 | 5 | **Live Reachability & Calibration** | Reports DNS/HTTP reachability status and calibrates low-risk borderline predictions |
 
 ---
