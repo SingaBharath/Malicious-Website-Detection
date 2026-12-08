@@ -105,7 +105,7 @@ User inputs URL
 |----------|-------|
 | **Algorithm** | Hybrid Ensemble: Token TF-IDF + `LogisticRegression` (0.40) & `HistGradientBoostingClassifier` (0.60) |
 | **Dataset** | [Malicious URLs Dataset - Kaggle](https://www.kaggle.com/datasets/sid321axn/malicious-urls-dataset) |
-| **Total Records** | 651,191 URLs (641,027 unique after deduplication & label repair) |
+| **Total Records** | 641,119 URLs (641,027 unique after deduplication & label repair) |
 | **Model Accuracy** | **94.63%** (Macro F1: 0.93) |
 | **Model Size** | 2.94 MB (GitHub & Vercel compatible) |
 | **Features Used** | 55 scheme/`www.`-normalized lexical, structural, entropy, consonant-streak, public-suffix, and brand/phishing features + subdomain/domain/path token TF-IDF |
