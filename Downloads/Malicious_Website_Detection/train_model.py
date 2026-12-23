@@ -15,7 +15,7 @@ from sklearn.metrics import accuracy_score, classification_report
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 
-from features import FEATURE_NAMES, extract_features
+from features import FEATURE_NAMES, _is_piracy_domain, extract_features, normalize_and_parse
 
 warnings.filterwarnings("ignore")
 
@@ -51,6 +51,16 @@ def load_clean_dataset(csv_path: str = "malicious_phish.csv") -> pd.DataFrame:
 
     del raw_df
     df = df.dropna(subset=["url", "type"]).drop_duplicates(subset=["url"]).reset_index(drop=True)
+
+    # Relabel known high-risk cracked-software / piracy / warez domains mislabeled as 'benign'
+    benign_mask = df["type"] == "benign"
+    piracy_relabel_mask = benign_mask & df["url"].apply(
+        lambda u: _is_piracy_domain(normalize_and_parse(u)[0])
+    )
+    relabeled_count = int(piracy_relabel_mask.sum())
+    if relabeled_count > 0:
+        df.loc[piracy_relabel_mask, "type"] = "malware"
+        print(f"Relabeled {relabeled_count} known piracy/crack/warez URLs from benign -> malware")
     return df
 
 
@@ -114,7 +124,7 @@ def main() -> None:
 
     print("Fitting HistGradientBoostingClassifier on normalized structural features...")
     num_clf = HistGradientBoostingClassifier(
-        max_iter=350,
+        max_iter=380,
         max_depth=14,
         learning_rate=0.08,
         l2_regularization=1.0,

@@ -22,6 +22,7 @@ from features import (
     detect_high_precision_threat,
     extract_features,
     is_trusted_domain,
+    is_valid_tld,
     normalize_and_parse,
 )
 
@@ -68,6 +69,18 @@ class URLRequest(BaseModel):
     url: str
 
 
+def _extract_invalid_tld(url: str) -> Optional[str]:
+    """Return the invalid TLD string if a URL fails real-TLD validation, else None."""
+    try:
+        candidate = url if _ANY_SCHEME_RE.match(url) else f"http://{url}"
+        hostname = (urlparse(candidate).hostname or "").lower().rstrip(".")
+        if hostname and not is_valid_tld(hostname) and "." in hostname:
+            return "." + hostname.rsplit(".", 1)[-1]
+    except Exception:
+        return None
+    return None
+
+
 def normalize_input_url(raw_url: str) -> Optional[str]:
     """Validate and normalize user-entered URLs (supports optional scheme for domain.tld URLs)."""
     url = raw_url.strip().strip("'\"")
@@ -97,6 +110,8 @@ def normalize_input_url(raw_url: str) -> Optional[str]:
             if hostname.count(".") == 3 and all(p.isdigit() for p in hostname.split(".")):
                 if not all(0 <= int(p) <= 255 for p in hostname.split(".")):
                     return None
+            if not is_valid_tld(hostname):
+                return None
             return url
         return None
     except Exception:
@@ -220,6 +235,8 @@ def _has_hard_risk_signal(num_vec) -> bool:
         "brand_spoof_domain",
         "phish_words_in_host",
         "high_risk_phish_in_pq",
+        "is_piracy_domain",
+        "piracy_in_host",
         "has_malware_ext",
         "has_cms_exploit_path",
         "has_punycode",
@@ -232,17 +249,32 @@ def predict_url(request: URLRequest):
     if not model_bundle or not label_encoder:
         raise HTTPException(status_code=500, detail="Model not loaded.")
 
-    url = normalize_input_url(request.url)
+    raw_input = request.url.strip().strip("'\"")
+    url = normalize_input_url(raw_input)
 
-    # Step 1: Validate URL format
+    # Step 1: Validate URL format and real domain extension (TLD)
     if not url:
+        bad_tld = _extract_invalid_tld(raw_input)
+        if bad_tld:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid domain extension '{bad_tld}'. Please check the URL for typos or extra letters.",
+            )
         raise HTTPException(
             status_code=400,
             detail="Please enter a valid URL (e.g., https://google.com or example.com/path)",
         )
 
-    # Step 2: Trusted domain whitelist
+    live_url = url if _VALID_SCHEME_RE.match(url) else f"http://{url}"
+
+    # Step 2: Trusted domain whitelist (still checks non-empty paths for HTTP 404 when online)
     if is_trusted_domain(url):
+        host, path, _, _, _ = normalize_and_parse(url)
+        if path and httpx is not None and check_url_live(live_url) == "not_found":
+            raise HTTPException(
+                status_code=404,
+                detail=f"The domain '{host}' is trusted, but this page does not exist (HTTP 404). Please check the URL for extra letters or numbers.",
+            )
         return {
             "url": url,
             "prediction": "benign",
@@ -298,8 +330,7 @@ def predict_url(request: URLRequest):
             "note": f"ML model detected high-confidence {prediction_label} patterns.",
         }
 
-    # Step 5: Live reachability check (informative) & safe calibration
-    live_url = url if _VALID_SCHEME_RE.match(url) else f"http://{url}"
+    # Step 5: Live reachability check & safe calibration
     live_status = check_url_live(live_url)
 
     if live_status == "reachable":
@@ -332,6 +363,14 @@ def predict_url(request: URLRequest):
         ):
             prediction_label = "benign"
             note = "Live site verified; no high-risk malicious indicators detected."
+
+    # Reject non-existent benign-looking domains/pages when online (prevents typos/random suffixes showing SAFE)
+    # Threat predictions still return so taken-down phishing/malware URLs always warn the user.
+    if prediction_label == "benign" and live_status == "not_found":
+        raise HTTPException(
+            status_code=404,
+            detail=f"The website '{url}' does not exist or is unreachable. Please check the URL for typos or extra characters.",
+        )
 
     threat_score = float(max(ml_out["probs"]) * 100)
     is_safe = prediction_label == "benign"

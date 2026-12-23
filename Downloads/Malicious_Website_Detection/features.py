@@ -25,6 +25,74 @@ COMMON_2PART_TLDS = frozenset({
 SUSPICIOUS_TLDS = frozenset({
     "tk", "ml", "ga", "cf", "gq", "pw", "top", "click", "loan", "buzz",
     "work", "icu", "cfd", "sbs", "rest", "surf", "cam", "monster", "quest",
+    "bid", "download", "win", "vip", "stream", "gdn", "racing", "review",
+    "party", "science", "trade", "date", "faith", "accountant", "webcam", "men",
+})
+
+# High-abuse TLDs used in rule checks only when paired with phishing/piracy host signals
+EXTRA_RULE_TLDS = frozenset({"xyz", "site", "online"})
+
+# Comprehensive real gTLD/sTLD list (all valid 3+ letter TLDs in malicious_phish.csv + modern gTLDs)
+# 2-letter ASCII ccTLDs (e.g. .in, .uk, .io, .ai, .to, .co) and punycode xn--* are also accepted.
+VALID_GTLDS = frozenset({
+    "academy", "accountant", "accountants", "actor", "ads", "adult", "aero", "agency",
+    "airforce", "analytics", "apartments", "app", "arch", "army", "art", "arte", "asia",
+    "associates", "attorney", "auction", "audio", "auto", "autos", "baby", "band", "bank",
+    "bar", "bargains", "baseball", "basketball", "beauty", "beer", "berlin", "best", "bet",
+    "bible", "bid", "bike", "bingo", "bio", "biz", "black", "blog", "blue", "boats", "bond",
+    "boo", "book", "boston", "bot", "boutique", "box", "broker", "build", "builders",
+    "business", "buy", "buzz", "cab", "cafe", "call", "cam", "camera", "camp", "capetown",
+    "capital", "car", "cards", "care", "career", "careers", "cars", "casa", "case", "cash",
+    "casino", "cat", "catering", "center", "ceo", "cfd", "channel", "charity", "chat",
+    "cheap", "church", "city", "claims", "cleaning", "click", "clinic", "clothing", "cloud",
+    "club", "coach", "codes", "coffee", "college", "com", "community", "company", "compare",
+    "computer", "condos", "construction", "consulting", "contact", "contractors", "cooking",
+    "cool", "coop", "country", "coupon", "coupons", "courses", "credit", "creditcard",
+    "cricket", "cruise", "cruises", "dance", "data", "date", "dating", "day", "deal", "deals",
+    "degree", "delivery", "democrat", "dental", "dentist", "design", "dev", "diamonds",
+    "diet", "digital", "direct", "directory", "discount", "diy", "docs", "doctor", "dog",
+    "domains", "download", "earth", "eat", "eco", "edu", "education", "email", "energy",
+    "engineer", "engineering", "enterprises", "equipment", "esq", "estate", "events",
+    "exchange", "expert", "exposed", "express", "fail", "faith", "family", "fan", "fans",
+    "farm", "fashion", "fast", "feedback", "film", "finance", "financial", "fish", "fishing",
+    "fit", "fitness", "flights", "florist", "flowers", "fly", "foo", "food", "football",
+    "forex", "forsale", "forum", "foundation", "free", "frl", "fun", "fund", "furniture",
+    "futbol", "fyi", "gallery", "game", "games", "garden", "gay", "gdn", "gift", "gifts",
+    "gives", "giving", "glass", "gle", "global", "gold", "golf", "goog", "gov", "graphics",
+    "gratis", "green", "gripe", "grocery", "group", "guide", "guitars", "guru", "hair",
+    "haus", "health", "healthcare", "help", "here", "hockey", "holdings", "holiday", "home",
+    "homes", "horse", "hospital", "host", "hosting", "hot", "hotel", "hotels", "house",
+    "how", "icu", "inc", "industries", "info", "ing", "ink", "institute", "insurance",
+    "insure", "int", "international", "investments", "istanbul", "itau", "jewelry", "jobs",
+    "joy", "kim", "kitchen", "kiwi", "land", "lat", "law", "lawyer", "lease", "legal",
+    "lgbt", "life", "lighting", "like", "limited", "limo", "link", "live", "living", "llc",
+    "llp", "loan", "loans", "locker", "lol", "london", "lotto", "love", "ltd", "ltda",
+    "luxe", "luxury", "madrid", "mail", "maison", "makeup", "management", "map", "market",
+    "marketing", "markets", "mba", "media", "meet", "meme", "memorial", "men", "menu",
+    "miami", "mil", "mobi", "mobile", "moda", "moe", "mom", "money", "monster", "mortgage",
+    "moscow", "motorcycles", "mov", "movie", "movies", "museum", "music", "nagoya", "name",
+    "navy", "net", "network", "new", "news", "nexus", "ngo", "ninja", "now", "nyc", "office",
+    "one", "ong", "onl", "online", "ooo", "open", "org", "organic", "ovh", "page", "paris",
+    "partners", "parts", "party", "pay", "pet", "phd", "pharmacy", "phone", "photo",
+    "photography", "photos", "pics", "pictures", "pin", "pink", "pizza", "place", "play",
+    "plumbing", "plus", "poker", "porn", "post", "press", "prime", "pro", "productions",
+    "prof", "promo", "properties", "property", "protection", "pub", "qpon", "quest",
+    "racing", "radio", "read", "realestate", "realtor", "realty", "recipes", "red", "rehab",
+    "reit", "rent", "rentals", "repair", "report", "republican", "rest", "restaurant",
+    "review", "reviews", "rich", "rip", "rocks", "rodeo", "room", "rsvp", "run", "safe",
+    "sale", "salon", "save", "sbs", "school", "science", "search", "secure", "security",
+    "select", "services", "sex", "sexy", "shiksha", "shoes", "shop", "shopping", "show",
+    "singles", "site", "ski", "skin", "smile", "soccer", "social", "software", "solar",
+    "solutions", "song", "space", "sport", "sports", "spot", "star", "stockholm", "storage",
+    "store", "stream", "studio", "study", "style", "sucks", "supplies", "supply", "support",
+    "surf", "surgery", "systems", "talk", "tattoo", "tax", "taxi", "team", "tech",
+    "technology", "tel", "tennis", "theater", "tickets", "tienda", "tips", "tires", "today",
+    "tokyo", "tools", "top", "tours", "town", "toys", "trade", "trading", "training",
+    "travel", "trust", "tube", "university", "uno", "vacations", "vegas", "ventures", "vet",
+    "viajes", "video", "villas", "vin", "vip", "vision", "vodka", "vote", "voting", "voto",
+    "voyage", "wang", "watch", "watches", "weather", "webcam", "website", "wedding", "wiki",
+    "win", "wine", "work", "works", "world", "wow", "wtf", "xin", "xxx", "xyz", "yoga",
+    "you", "zero", "zip", "zone",
 })
 
 TRUSTED_TLDS = frozenset({
@@ -38,7 +106,67 @@ BRAND_KEYWORDS = frozenset({
     "hdfc", "icici", "sbi", "paytm", "phonepe", "ebay", "dropbox", "adobe",
     "dhl", "fedex", "usps", "ups", "linkedin", "coinbase", "binance", "metamask",
     "steam", "roblox", "telegram", "yahoo", "aol",
+    "zomato", "swiggy", "flipkart", "myntra", "meesho", "zerodha", "groww",
+    "razorpay", "github", "gitlab", "wikipedia", "youtube", "reddit", "twitter",
+    "discord", "spotify", "twitch", "canva", "figma", "notion", "slack", "zoom",
+    "openai", "chatgpt", "anthropic", "stripe", "shopify", "cloudflare",
+    "oracle", "nvidia", "epicgames", "irctc", "snapchat", "tiktok", "pinterest",
+    "coursera", "udemy", "wordpress",
 })
+
+# High-risk cracked game, software piracy, repack, warez, and mod-APK domains
+# (frequent distribution vectors for malware, adware, trojans, or fake clones).
+HIGH_RISK_PIRACY_DOMAINS = frozenset({
+    "fitgirl-repacks.site", "fitgirlrepacks.co", "fitgirl-repack.com",
+    "fitgirl-repacks.xyz", "fitgirl-repacks.cc", "fitgirl-repacks.org",
+    "fitgirl-repack.net", "fitgirl-repacks.pro", "fitgirlrepack.co",
+    "dodi-repacks.site", "dodi-repacks.download", "dodi-repacks.cc",
+    "oceanofgames.com", "oceanofgames.org", "oceanofgame.com",
+    "steamunlocked.net", "steamunlocked.org", "steamunlocked.com",
+    "skidrowreloaded.com", "skidrowcodex.net", "skidrowgamesreloaded.com",
+    "getintopc.com", "getinto-pc.com", "getintopc.org",
+    "apunkagames.com", "apunkagames.biz", "apunkagames.net",
+    "igg-games.com", "igggames.com", "pcgamestorrents.com",
+    "thepiratebay.org", "thepiratebay.cx", "thepiratebay.zone",
+    "1337x.to", "1337x.st", "1337x.ws", "rarbg.to", "yts.mx",
+    "cracked-games.org", "crohasit.net", "gamestorrents.fm", "filecr.com",
+    "yasdl.com", "karanpc.com", "piratepc.me", "gload.to", "ovagames.com",
+    "elamigos.site", "steamrip.com", "crackwatch.com", "gamesleech.com",
+    "ankergames.net", "gamedrive.org", "freegogpcgames.com", "agfy.co",
+    "pivigames.blog", "rexagames.com", "cpygames.com", "nosteam.ro",
+    "warez-bb.org", "cracksurl.com", "crackzsoft.com", "getmyos.com",
+    "sadeempc.com", "taiwebs.com", "crackingpatching.com", "mutaz.net",
+    "diakov.net", "repack-mechanics.com", "rutor.info", "torcache.net",
+    "extratorrent.cc", "kickass.to", "katproxy.com",
+    "apkmody.io", "apkmody.com", "liteapks.com", "moddroid.com", "happymod.com",
+    "crackfulldownload.com", "downloadserialcrack.com",
+    "warezlobby.org", "warezforum.info", "argentinawarez.com",
+    "warezqueens.com", "warezshmarez.com",
+})
+
+# Distinctive piracy/crack brands & terms that are high-risk anywhere in a non-trusted host
+PIRACY_STRICT_TOKENS = frozenset({
+    "fitgirl", "oceanofgames", "steamunlocked", "steamrip", "skidrow",
+    "igggames", "getintopc", "apunkagames", "piratebay", "keygen", "keygens",
+    "warez", "repack", "repacks", "nulled", "modapk", "apkmody", "happymod",
+    "crackingpatching", "crackzsoft", "cracksurl", "filecr", "dodi",
+    "torrent", "torrents", "elamigos", "nosteam",
+})
+
+# Ambiguous crack/piracy words that require a companion word (avoids cracked.com, crackerbarrel.com)
+PIRACY_CONTEXT_TOKENS = frozenset({
+    "crack", "cracks", "cracked", "pirate", "pirated", "patcher",
+    "activator", "serialkey", "licensekey",
+})
+
+PIRACY_COMPANION_WORDS = frozenset({
+    "game", "games", "free", "download", "downloads", "pc", "software",
+    "app", "apps", "apk", "full", "serial", "patch", "gta", "office",
+    "windows", "adobe", "photoshop", "steam", "pro", "setup", "installer",
+    "keygen", "warez", "repack", "repacks", "torrent", "torrents",
+})
+
+ALL_PIRACY_TOKENS = PIRACY_STRICT_TOKENS | PIRACY_CONTEXT_TOKENS
 
 # High-risk phishing terms rarely seen as standalone tokens in benign URLs
 HIGH_RISK_PHISH_WORDS = frozenset({
@@ -122,9 +250,42 @@ EXACT_TRUSTED_HOSTS = frozenset({
 })
 
 # Long distinctive brands safe for prefix/suffix substring detection even without delimiters
+_TOKEN_ONLY_BRANDS = frozenset({"notion", "oracle", "stripe", "reddit", "twitch"})
 _LONG_BRAND_KEYWORDS = frozenset({
-    b for b in BRAND_KEYWORDS if len(b) >= 6
+    b for b in BRAND_KEYWORDS if len(b) >= 6 and b not in _TOKEN_ONLY_BRANDS
 })
+
+
+def is_valid_tld(hostname: str) -> bool:
+    """Validate that a hostname ends with a real ICANN/IANA TLD (or localhost/IPv4)."""
+    host = hostname.strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host == "localhost" or _RE_IPV4.match(host):
+        return True
+    if "." not in host:
+        return False
+    tld = host.rsplit(".", 1)[-1]
+    if tld.startswith("xn--") and len(tld) >= 6:
+        return True
+    if len(tld) == 2 and tld.isalpha():
+        return True
+    return tld in VALID_GTLDS
+
+
+def _is_piracy_domain(host_lower: str) -> bool:
+    return any(host_lower == d or host_lower.endswith("." + d) for d in HIGH_RISK_PIRACY_DOMAINS)
+
+
+def _count_piracy_tokens(tokens: set, raw_text: str) -> int:
+    strict_hits = sum(1 for w in PIRACY_STRICT_TOKENS if w in tokens or (len(w) >= 7 and w in raw_text))
+    ctx_hits = 0
+    if any(w in tokens for w in PIRACY_CONTEXT_TOKENS):
+        has_companion = any(c in tokens for c in PIRACY_COMPANION_WORDS)
+        multi_ctx = sum(1 for w in PIRACY_CONTEXT_TOKENS if w in tokens) >= 2
+        if has_companion or multi_ctx:
+            ctx_hits = sum(1 for w in PIRACY_CONTEXT_TOKENS if w in tokens)
+    return strict_hits + ctx_hits
 
 
 def _has_brand_match(tokens: set, raw_text: str) -> int:
@@ -163,6 +324,7 @@ FEATURE_NAMES: List[str] = [
     "host_alnum_transitions", "pq_alnum_transitions",
     "brand_in_subdomain", "brand_in_path", "brand_spoof_domain",
     "phish_words_in_host", "high_risk_phish_in_pq", "auth_words_in_pq",
+    "is_piracy_domain", "piracy_in_host", "piracy_in_pq",
     "has_long_hex", "has_double_slash_in_path", "has_embedded_http", "has_punycode",
     "has_malware_ext", "has_archive_ext", "has_script_ext", "has_cms_exploit_path",
     "is_homepage",
@@ -272,6 +434,10 @@ def extract_features(url: str) -> Tuple[str, List[float]]:
     brand_in_path = _has_brand_match(pq_tokens, pq_lower)
     brand_spoof_domain = _is_brand_spoof_domain(reg_domain, reg_tokens, phish_in_host)
 
+    is_piracy_dom = 1 if _is_piracy_domain(host_lower) else 0
+    piracy_in_host = _count_piracy_tokens(host_tokens, host_lower)
+    piracy_in_pq = _count_piracy_tokens(pq_tokens, pq_lower)
+
     has_long_hex = 1 if _RE_HEX16.search(pq_lower) else 0
     has_double_slash = 1 if "//" in path else 0
     has_embedded_http = 1 if ("http://" in pq_lower or "https://" in pq_lower or "http%3a" in pq_lower) else 0
@@ -329,6 +495,9 @@ def extract_features(url: str) -> Tuple[str, List[float]]:
         float(phish_in_host),
         float(high_phish_in_pq),
         float(auth_in_pq),
+        float(is_piracy_dom),
+        float(piracy_in_host),
+        float(piracy_in_pq),
         float(has_long_hex),
         float(has_double_slash),
         float(has_embedded_http),
@@ -401,21 +570,36 @@ def detect_high_precision_threat(url: str) -> Optional[Dict[str, str]]:
             "reason": "Potential brand impersonation detected in domain or subdomain.",
         }
 
-    # 3. Direct IP host serving executable/script payloads
+    # 3. Known or strongly-patterned cracked-software / game-piracy / repack / warez sites
+    pq_tokens = set(_RE_SPLIT_NON_ALNUM.split(pq_lower))
+    piracy_host_hits = _count_piracy_tokens(host_tokens, host)
+    piracy_pq_hits = _count_piracy_tokens(pq_tokens, pq_lower)
+    if _is_piracy_domain(host) or piracy_host_hits > 0:
+        return {
+            "prediction": "malware",
+            "reason": "High-risk cracked software, game repack, or piracy domain (frequent malware/trojan vector).",
+        }
+    if piracy_pq_hits >= 2 and (tld_last in SUSPICIOUS_TLDS or tld_last in EXTRA_RULE_TLDS or any(w in pq_tokens for w in ("download", "exe", "torrent", "iso", "zip", "rar"))):
+        return {
+            "prediction": "malware",
+            "reason": "Suspicious cracked software or piracy download pattern detected.",
+        }
+
+    # 4. Direct IP host serving executable/script payloads
     if is_ip and any(path_lower.endswith(ext) or (ext + "?") in pq_lower for ext in MALWARE_EXTS):
         return {
             "prediction": "malware",
             "reason": "Direct IP address serving executable payload.",
         }
 
-    # 4. Suspicious free/high-abuse TLD combined with phishing keywords in host
-    if tld_last in SUSPICIOUS_TLDS and (host_phish > 0 or sub_count >= 2):
+    # 5. Suspicious free/high-abuse TLD combined with phishing keywords in host
+    if (tld_last in SUSPICIOUS_TLDS or tld_last in EXTRA_RULE_TLDS) and (host_phish > 0 or sub_count >= 2):
         return {
             "prediction": "phishing",
             "reason": "High-risk TLD combined with suspicious hostname structure.",
         }
 
-    # 5. Punycode homograph combined with brand or phishing keywords
+    # 6. Punycode homograph combined with brand or phishing keywords
     if "xn--" in host and (host_phish > 0 or _has_brand_match(host_tokens, host) > 0):
         return {
             "prediction": "phishing",
