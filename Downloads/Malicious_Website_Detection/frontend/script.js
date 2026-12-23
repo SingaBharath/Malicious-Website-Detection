@@ -6,6 +6,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const resultStatus   = document.getElementById('result-status');
     const scoreText      = document.getElementById('score-text');
     const categoryBars   = document.getElementById('category-bars');
+    const analysisDetails = document.getElementById('analysis-details');
+    const aiCheckCard    = document.getElementById('ai-check-card');
+    const aiCheckContent = document.getElementById('ai-check-content');
     const securityWarning = document.getElementById('security-warning');
 
     // Show inline error message below input
@@ -132,15 +135,60 @@ document.addEventListener('DOMContentLoaded', () => {
 
         sortedClasses.forEach(([cat, prob]) => {
             const percent = (prob * 100).toFixed(1);
-            categoryBars.insertAdjacentHTML('beforeend', `
-                <div class="category-row">
-                    <span>${cat}</span>
-                    <span>${percent}%</span>
-                </div>
-            `);
+            const row = document.createElement('div');
+            row.className = 'category-row';
+            const labelSpan = document.createElement('span');
+            labelSpan.textContent = cat;
+            const valSpan = document.createElement('span');
+            valSpan.textContent = `${percent}%`;
+            row.appendChild(labelSpan);
+            row.appendChild(valSpan);
+            categoryBars.appendChild(row);
         });
 
-        securityWarning.innerHTML = data.is_safe
+        analysisDetails.innerHTML = '';
+        const detailsList = Array.isArray(data.analysis_details) ? data.analysis_details : [];
+        if (data.site_info && data.site_info.description) {
+            const descLi = document.createElement('li');
+            descLi.textContent = `Description: ${data.site_info.description}`;
+            analysisDetails.appendChild(descLi);
+        }
+        detailsList.forEach((item) => {
+            const li = document.createElement('li');
+            li.textContent = item;
+            analysisDetails.appendChild(li);
+        });
+
+        aiCheckContent.innerHTML = '';
+        if (data.ai_check) {
+            const ai = data.ai_check;
+            if (ai.enabled) {
+                const header = document.createElement('p');
+                const providers = (ai.providers_used || []).join(', ') || 'configured provider';
+                const verdictText = ai.verdict ? ai.verdict.toUpperCase() : 'UNAVAILABLE';
+                header.textContent = `Verdict (${providers}): ${verdictText}`;
+                aiCheckContent.appendChild(header);
+                if (ai.site_type) {
+                    const typeP = document.createElement('p');
+                    typeP.textContent = `Site Type: ${ai.site_type}`;
+                    aiCheckContent.appendChild(typeP);
+                }
+                if (ai.summary) {
+                    const sumP = document.createElement('p');
+                    sumP.textContent = ai.summary;
+                    aiCheckContent.appendChild(sumP);
+                }
+            } else if (ai.summary) {
+                const noteP = document.createElement('p');
+                noteP.textContent = ai.summary;
+                aiCheckContent.appendChild(noteP);
+            }
+            aiCheckCard.classList.remove('hidden');
+        } else {
+            aiCheckCard.classList.add('hidden');
+        }
+
+        securityWarning.textContent = data.is_safe
             ? 'SAFE TO BROWSE'
             : 'WARNING: PROCEEDING PUTS YOUR DATA AT RISK';
 

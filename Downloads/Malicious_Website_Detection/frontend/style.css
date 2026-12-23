@@ -86,3 +86,27 @@ input {
     font-weight: bold;
     text-transform: uppercase;
 }
+.details-list {
+    margin: 0.5rem 0 0;
+    padding-left: 1.2rem;
+    font-size: 0.85rem;
+    line-height: 1.45;
+}
+.details-list li {
+    margin-bottom: 0.25rem;
+}
+.ai-check-content {
+    margin-top: 0.5rem;
+    padding: 0.65rem 0.8rem;
+    border: 1px dashed #000000;
+    font-size: 0.85rem;
+    line-height: 1.45;
+}
+.ai-check-content p {
+    margin: 0.2rem 0;
+    font-size: 0.85rem;
+}
+.scan-note {
+    font-size: 0.85rem;
+    opacity: 0.85;
+}

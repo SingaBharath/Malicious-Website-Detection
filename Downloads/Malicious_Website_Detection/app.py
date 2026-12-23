@@ -1,8 +1,10 @@
+import html
+import ipaddress
 import os
 import re
 import socket
 import sys
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import joblib
@@ -17,8 +19,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
+from ai_checker import get_configured_providers, run_online_ai_checks
 from features import (
     FEATURE_NAMES,
+    SUSPICIOUS_TLDS,
+    TRUSTED_TLDS,
     detect_high_precision_threat,
     extract_features,
     is_trusted_domain,
@@ -63,6 +68,25 @@ _DOMAIN_OR_IP_RE = re.compile(
     r"|(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}"  # Domain
     r")$"
 )
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_META_DESC_RE = re.compile(
+    r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']'
+    r'|<meta[^>]+content=["\'](.*?)["\'][^>]+name=["\']description["\']',
+    re.IGNORECASE | re.DOTALL,
+)
+_WHITESPACE_RE = re.compile(r"\s+")
+
+_CONTENT_PIRACY_PHRASES = (
+    "free cracked", "cracked games", "crack download", "free repack",
+    "repacks", "fitgirl repack", "dodi repack", "keygen", "warez",
+    "nulled script", "mod apk", "full version crack", "serial key",
+    "pre-installed games", "free steam games",
+)
+_CONTENT_PHISH_PHRASES = (
+    "verify your account", "account suspended", "account has been locked",
+    "confirm your password", "update your payment", "unusual login activity",
+    "validate your identity", "urgent security alert",
+)
 
 
 class URLRequest(BaseModel):
@@ -91,10 +115,8 @@ def normalize_input_url(raw_url: str) -> Optional[str]:
             return None
         candidate = url
     elif _BARE_SCHEME_RE.match(url):
-        # Reject non-HTTP schemes like javascript:alert(1) or mailto:a@b.com
         return None
     else:
-        # Bare domain/URL (e.g. br-icloud.com.br or mp3raid.com/music/file.html)
         if "." not in url:
             return None
         candidate = "http://" + url
@@ -132,52 +154,154 @@ def _has_internet_dns() -> bool:
         return False
 
 
-def check_url_live(url: str) -> str:
+def _is_public_resolved_host(hostname: str) -> Optional[bool]:
     """
-    Check if the target URL is reachable on the internet.
-    Returns: 'reachable', 'not_found', or 'unknown'.
+    Resolve hostname and check that all resolved IPs are globally routable (SSRF guard).
+    Returns True if public, False if private/loopback/reserved, None on DNS failure.
     """
     try:
-        hostname = urlparse(url).hostname
+        infos = socket.getaddrinfo(hostname, None)
+    except OSError:
+        return None
+    if not infos:
+        return None
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_multicast
+                or ip_obj.is_reserved
+                or ip_obj.is_unspecified
+            ):
+                return False
+        except ValueError:
+            return False
+    return True
+
+
+def _clean_html_text(raw: str, max_len: int) -> str:
+    text = html.unescape(raw or "")
+    text = _WHITESPACE_RE.sub(" ", text).strip()
+    return text[:max_len]
+
+
+def _scan_page_text_signals(title: str, description: str) -> Optional[Dict[str, str]]:
+    """Inspect fetched <title> and <meta description> for obvious piracy or phishing cues."""
+    combined = f"{title} {description}".lower()
+    if not combined.strip():
+        return None
+    piracy_hits = [p for p in _CONTENT_PIRACY_PHRASES if p in combined]
+    if piracy_hits:
+        return {
+            "prediction": "malware",
+            "reason": f"Live page metadata indicates cracked software / game piracy content ('{piracy_hits[0]}').",
+        }
+    phish_hits = [p for p in _CONTENT_PHISH_PHRASES if p in combined]
+    if phish_hits:
+        return {
+            "prediction": "phishing",
+            "reason": f"Live page metadata contains credential-theft language ('{phish_hits[0]}').",
+        }
+    return None
+
+
+def inspect_live_site(url: str, fetch_metadata: bool = True) -> Dict[str, Any]:
+    """
+    Safely check DNS/HTTP reachability and optionally read up to 32KB of HTML metadata.
+    Never downloads large binaries and blocks private/loopback IPs (SSRF protection).
+    """
+    info: Dict[str, Any] = {
+        "live_status": "unknown",
+        "status_code": None,
+        "final_url": None,
+        "redirected_domain": False,
+        "title": "",
+        "description": "",
+        "content_hit": None,
+    }
+    try:
+        parsed_in = urlparse(url)
+        hostname = (parsed_in.hostname or "").lower()
     except Exception:
-        return "unknown"
+        return info
 
     if not hostname:
-        return "not_found"
+        info["live_status"] = "not_found"
+        return info
 
-    # DNS check first
-    try:
-        socket.getaddrinfo(hostname, None)
-    except OSError:
-        # Distinguish genuine non-existent domain from offline sandbox/network
-        return "not_found" if _has_internet_dns() else "unknown"
+    is_public = _is_public_resolved_host(hostname)
+    if is_public is None:
+        info["live_status"] = "not_found" if _has_internet_dns() else "unknown"
+        return info
+    if not is_public:
+        # Never issue outbound HTTP requests to private/loopback/metadata IPs
+        info["live_status"] = "unknown"
+        return info
 
     if httpx is None:
-        return "reachable"
+        info["live_status"] = "reachable"
+        return info
 
     try:
         with httpx.Client(
-            timeout=5,
+            timeout=4.0,
             follow_redirects=True,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; URLScanner/2.0)"},
+            headers={"User-Agent": "Mozilla/5.0 (compatible; URLThreatScanner/2.0)"},
         ) as client:
-            resp = client.head(url)
-            if resp.status_code in (404, 410):
-                # Some servers reject HEAD with 404/405; verify with GET headers only
-                with client.stream("GET", url) as get_resp:
-                    if get_resp.status_code in (404, 410):
-                        return "not_found"
-                    return "reachable"
-            return "reachable"
+            with client.stream("GET", url) as resp:
+                info["status_code"] = int(resp.status_code)
+                final_url = str(resp.url)
+                info["final_url"] = final_url
+                final_host = (urlparse(final_url).hostname or "").lower()
+                orig_norm = hostname[4:] if hostname.startswith("www.") else hostname
+                final_norm = final_host[4:] if final_host.startswith("www.") else final_host
+                if orig_norm and final_norm and orig_norm != final_norm:
+                    info["redirected_domain"] = True
+
+                if resp.status_code in (404, 410):
+                    info["live_status"] = "not_found"
+                    return info
+
+                info["live_status"] = "reachable"
+                if fetch_metadata and resp.status_code < 400:
+                    ctype = resp.headers.get("content-type", "").lower()
+                    if "text/html" in ctype:
+                        chunks: List[bytes] = []
+                        total = 0
+                        for chunk in resp.iter_bytes():
+                            chunks.append(chunk)
+                            total += len(chunk)
+                            if total >= 32768:
+                                break
+                        body = b"".join(chunks).decode(resp.encoding or "utf-8", errors="ignore")
+                        t_match = _TITLE_RE.search(body)
+                        if t_match:
+                            info["title"] = _clean_html_text(t_match.group(1), 160)
+                        d_match = _META_DESC_RE.search(body)
+                        if d_match:
+                            raw_desc = d_match.group(1) or d_match.group(2) or ""
+                            info["description"] = _clean_html_text(raw_desc, 260)
+                        info["content_hit"] = _scan_page_text_signals(info["title"], info["description"])
     except httpx.ConnectError:
-        return "not_found" if _has_internet_dns() else "unknown"
+        info["live_status"] = "not_found" if _has_internet_dns() else "unknown"
     except httpx.TimeoutException:
-        return "unknown"
+        info["live_status"] = "unknown"
     except Exception:
-        return "unknown"
+        info["live_status"] = "unknown"
+
+    return info
 
 
-def _predict_with_model(url: str) -> Dict:
+def check_url_live(url: str) -> str:
+    """Lightweight reachability wrapper returning 'reachable', 'not_found', or 'unknown'."""
+    return inspect_live_site(url, fetch_metadata=False)["live_status"]
+
+
+def _predict_with_model(url: str) -> Dict[str, Any]:
     """Run the hybrid TF-IDF + HistGradientBoosting ensemble."""
     tok_text, num_vec = extract_features(url)
 
@@ -194,10 +318,8 @@ def _predict_with_model(url: str) -> Dict:
         p_num = num_clf.predict_proba(x_num)[0]
         probs = w_txt * p_txt + w_num * p_num
     else:
-        # Fallback if an older sklearn estimator is loaded
         import pandas as pd
 
-        host, path, query, _, _ = normalize_and_parse(url)
         legacy_df = pd.DataFrame([{
             "url_length": len(url),
             "num_dots": url.count("."),
@@ -225,7 +347,7 @@ def _predict_with_model(url: str) -> Dict:
     }
 
 
-def _has_hard_risk_signal(num_vec) -> bool:
+def _has_hard_risk_signal(num_vec: List[float]) -> bool:
     """Check whether structural features indicate explicit risk signals."""
     risk_cols = (
         "has_at_in_authority",
@@ -242,6 +364,111 @@ def _has_hard_risk_signal(num_vec) -> bool:
         "has_punycode",
     )
     return any(num_vec[_FEATURE_INDEX[col]] > 0 for col in risk_cols)
+
+
+def _public_site_info(info: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "live_status": info.get("live_status", "unknown"),
+        "status_code": info.get("status_code"),
+        "final_url": info.get("final_url"),
+        "redirected_domain": bool(info.get("redirected_domain", False)),
+        "title": info.get("title", ""),
+        "description": info.get("description", ""),
+    }
+
+
+def build_analysis_details(
+    url: str,
+    num_vec: List[float],
+    prediction_label: str,
+    rule_hit: Optional[Dict[str, str]],
+    live_info: Dict[str, Any],
+    ai_result: Dict[str, Any],
+    trusted: bool = False,
+) -> List[str]:
+    """Generate concise, human-readable inspection details for every scanned URL."""
+    details: List[str] = []
+    host, path, query, _, _ = normalize_and_parse(url)
+    is_https = url.lower().startswith("https://")
+    has_scheme = bool(_VALID_SCHEME_RE.match(url))
+
+    if trusted:
+        details.append(f"Domain '{host}' is on the verified trusted-domains list.")
+    if has_scheme:
+        details.append(
+            "Uses HTTPS encryption." if is_https else "Uses unencrypted HTTP (no TLS/HTTPS)."
+        )
+
+    tld_last = host.rsplit(".", 1)[-1] if "." in host else ""
+    if tld_last in TRUSTED_TLDS:
+        details.append(f"Uses a restricted official domain extension (.{tld_last}).")
+    elif tld_last in SUSPICIOUS_TLDS:
+        details.append(f"Uses a high-abuse / cheap domain extension (.{tld_last}).")
+    elif tld_last:
+        details.append(f"Domain extension (.{tld_last}) is a valid ICANN TLD.")
+
+    if rule_hit:
+        details.append(f"Rule trigger: {rule_hit['reason']}")
+
+    def f(name: str) -> float:
+        return num_vec[_FEATURE_INDEX[name]]
+
+    sub_count = int(f("subdomain_count"))
+    if sub_count >= 2:
+        details.append(f"Multiple subdomains detected ({sub_count} levels).")
+    if f("is_ip") > 0:
+        details.append("Host is a raw IP address instead of a domain name.")
+    if f("has_at_in_authority") > 0:
+        details.append("Contains '@' in the authority section (possible redirect trick).")
+    if f("has_punycode") > 0:
+        details.append("Uses punycode (xn--) internationalized domain encoding.")
+    if f("brand_in_subdomain") > 0 or f("brand_spoof_domain") > 0:
+        details.append("Well-known brand name appears in an unusual domain or subdomain position.")
+    if f("is_piracy_domain") > 0 or f("piracy_in_host") > 0 or f("piracy_in_pq") > 0:
+        details.append("Cracked software / game repack / piracy keywords or domain detected.")
+    if f("phish_words_in_host") > 0 or f("high_risk_phish_in_pq") > 0:
+        details.append("Phishing/account-verification keywords detected in URL.")
+    if f("has_malware_ext") > 0:
+        details.append("URL points to an executable or installable file extension.")
+    if f("has_cms_exploit_path") > 0:
+        details.append("URL matches common CMS exploit/defacement path patterns.")
+    if f("has_long_hex") > 0:
+        details.append("Contains a long hexadecimal token in the path or query.")
+    if f("host_entropy") >= 3.7:
+        details.append(f"High hostname randomness/entropy ({f('host_entropy'):.2f}).")
+
+    if live_info.get("title"):
+        details.append(f"Page title: {live_info['title']}")
+    if live_info.get("status_code") is not None:
+        details.append(f"Live HTTP status: {live_info['status_code']}.")
+    if live_info.get("redirected_domain") and live_info.get("final_url"):
+        details.append(f"Redirects to a different domain: {live_info['final_url']}")
+    if live_info.get("content_hit"):
+        details.append(live_info["content_hit"]["reason"])
+
+    if not rule_hit and not trusted and not live_info.get("content_hit"):
+        details.append(
+            f"URL length: {int(f('full_len'))} chars | Path: {path or '/'} | "
+            f"Query params: {int(f('query_param_count'))}."
+        )
+        if prediction_label == "benign":
+            details.append("No high-risk phishing, malware, piracy, or defacement indicators found.")
+
+    if ai_result.get("enabled") and ai_result.get("providers_used"):
+        details.append(
+            f"Online check ({', '.join(ai_result['providers_used'])}): {ai_result.get('summary', '')}"
+        )
+
+    return details
+
+
+@app.get("/api/health")
+def health_check():
+    return {
+        "status": "ok",
+        "model_loaded": bool(model_bundle and label_encoder),
+        "ai_providers": get_configured_providers(),
+    }
 
 
 @app.post("/api/predict")
@@ -266,15 +493,29 @@ def predict_url(request: URLRequest):
         )
 
     live_url = url if _VALID_SCHEME_RE.match(url) else f"http://{url}"
+    _, num_vec = extract_features(url)
 
-    # Step 2: Trusted domain whitelist (still checks non-empty paths for HTTP 404 when online)
+    # Step 2: Trusted domain check (checks non-empty paths for HTTP 404 & gathers live page title)
     if is_trusted_domain(url):
         host, path, _, _, _ = normalize_and_parse(url)
-        if path and httpx is not None and check_url_live(live_url) == "not_found":
+        live_info = (
+            inspect_live_site(live_url, fetch_metadata=True)
+            if (path and httpx is not None)
+            else inspect_live_site(live_url, fetch_metadata=False) if httpx is not None
+            else {"live_status": "unknown", "status_code": None, "final_url": None, "redirected_domain": False, "title": "", "description": "", "content_hit": None}
+        )
+        # Allow unit-test overrides of check_url_live to reflect in live_status
+        override_status = check_url_live(live_url) if check_url_live is not _DEFAULT_CHECK_URL_LIVE else None
+        if override_status is not None:
+            live_info["live_status"] = override_status
+
+        if path and httpx is not None and live_info["live_status"] == "not_found":
             raise HTTPException(
                 status_code=404,
                 detail=f"The domain '{host}' is trusted, but this page does not exist (HTTP 404). Please check the URL for extra letters or numbers.",
             )
+        ai_result = run_online_ai_checks(live_url, live_info)
+        details = build_analysis_details(url, num_vec, "benign", None, live_info, ai_result, trusted=True)
         return {
             "url": url,
             "prediction": "benign",
@@ -287,15 +528,24 @@ def predict_url(request: URLRequest):
                 "malware": 0.0,
             },
             "note": "Verified trusted domain.",
+            "analysis_details": details,
+            "site_info": _public_site_info(live_info),
+            "ai_check": ai_result,
         }
 
-    # Step 3: High-precision deterministic threat rules (runs before live check so taken-down phishing URLs still flag)
+    # Step 3: High-precision deterministic threat rules (runs before live check so taken-down sites still flag)
     rule_hit = detect_high_precision_threat(url)
     if rule_hit is not None:
         pred_cls = rule_hit["prediction"]
         probs = {cls: 0.01 for cls in ("benign", "phishing", "defacement", "malware")}
         probs["benign"] = 0.04
         probs[pred_cls] = 0.94
+        empty_live = {
+            "live_status": "unknown", "status_code": None, "final_url": None,
+            "redirected_domain": False, "title": "", "description": "", "content_hit": None,
+        }
+        ai_result = run_online_ai_checks(live_url, empty_live)
+        details = build_analysis_details(url, num_vec, pred_cls, rule_hit, empty_live, ai_result)
         return {
             "url": url,
             "prediction": pred_cls,
@@ -303,6 +553,9 @@ def predict_url(request: URLRequest):
             "is_safe": False,
             "class_probabilities": probs,
             "note": rule_hit["reason"],
+            "analysis_details": details,
+            "site_info": _public_site_info(empty_live),
+            "ai_check": ai_result,
         }
 
     # Step 4: Hybrid ML Ensemble prediction
@@ -319,8 +572,14 @@ def predict_url(request: URLRequest):
         (p for cls, p in class_probs.items() if cls != "benign"), default=0.0
     )
 
-    # High-confidence ML threats are returned immediately without failing on offline malicious hosts
+    # High-confidence ML threats return immediately without failing on offline malicious hosts
     if prediction_label != "benign" and max_threat_prob >= 0.70:
+        empty_live = {
+            "live_status": "unknown", "status_code": None, "final_url": None,
+            "redirected_domain": False, "title": "", "description": "", "content_hit": None,
+        }
+        ai_result = run_online_ai_checks(live_url, empty_live)
+        details = build_analysis_details(url, num_vec, prediction_label, None, empty_live, ai_result)
         return {
             "url": url,
             "prediction": prediction_label,
@@ -328,10 +587,16 @@ def predict_url(request: URLRequest):
             "class_probabilities": class_probs,
             "is_safe": False,
             "note": f"ML model detected high-confidence {prediction_label} patterns.",
+            "analysis_details": details,
+            "site_info": _public_site_info(empty_live),
+            "ai_check": ai_result,
         }
 
-    # Step 5: Live reachability check & safe calibration
-    live_status = check_url_live(live_url)
+    # Step 5: Safe live reachability, HTML metadata check, online AI check & calibration
+    live_info = inspect_live_site(live_url, fetch_metadata=True)
+    if check_url_live is not _DEFAULT_CHECK_URL_LIVE:
+        live_info["live_status"] = check_url_live(live_url)
+    live_status = live_info["live_status"]
 
     if live_status == "reachable":
         note = "Live site verified."
@@ -364,16 +629,45 @@ def predict_url(request: URLRequest):
             prediction_label = "benign"
             note = "Live site verified; no high-risk malicious indicators detected."
 
-    # Reject non-existent benign-looking domains/pages when online (prevents typos/random suffixes showing SAFE)
-    # Threat predictions still return so taken-down phishing/malware URLs always warn the user.
+    # Catch unknown piracy/phishing sites via live page <title>/<meta description>
+    content_hit = live_info.get("content_hit")
+    if content_hit and prediction_label == "benign":
+        prediction_label = content_hit["prediction"]
+        class_probs = {cls: 0.02 for cls in ("benign", "phishing", "defacement", "malware")}
+        class_probs["benign"] = 0.08
+        class_probs[prediction_label] = 0.88
+        ml_out["probs"] = np.array([class_probs.get(c, 0.0) for c in label_encoder.classes_])
+        note = content_hit["reason"]
+
+    # Reject non-existent benign-looking domains/pages when online
     if prediction_label == "benign" and live_status == "not_found":
         raise HTTPException(
             status_code=404,
             detail=f"The website '{url}' does not exist or is unreachable. Please check the URL for typos or extra characters.",
         )
 
+    # Independent online AI / Threat-Intel second opinion (runs only when API keys are set)
+    ai_result = run_online_ai_checks(live_url, live_info)
+    if ai_result.get("enabled") and ai_result.get("verdict") and ai_result.get("is_safe") is False:
+        threat_intel_hit = any(
+            c.get("status") == "ok"
+            and c.get("is_safe") is False
+            and c.get("provider") in ("google_safe_browsing", "virustotal")
+            for c in ai_result.get("checks", [])
+        )
+        if threat_intel_hit or float(ai_result.get("confidence", 0.0)) >= 0.75:
+            ai_pred = str(ai_result["verdict"])
+            ai_conf = max(0.75, min(0.99, float(ai_result.get("confidence", 0.85))))
+            rem = (1.0 - ai_conf) / 3.0
+            class_probs = {cls: rem for cls in ("benign", "phishing", "defacement", "malware")}
+            class_probs[ai_pred] = ai_conf
+            ml_out["probs"] = np.array([class_probs.get(c, 0.0) for c in label_encoder.classes_])
+            prediction_label = ai_pred
+            note = ai_result.get("summary") or f"Online AI check flagged this URL as {ai_pred}."
+
     threat_score = float(max(ml_out["probs"]) * 100)
     is_safe = prediction_label == "benign"
+    details = build_analysis_details(url, num_vec, prediction_label, content_hit, live_info, ai_result)
 
     return {
         "url": url,
@@ -382,7 +676,13 @@ def predict_url(request: URLRequest):
         "class_probabilities": class_probs,
         "is_safe": is_safe,
         "note": note,
+        "analysis_details": details,
+        "site_info": _public_site_info(live_info),
+        "ai_check": ai_result,
     }
+
+
+_DEFAULT_CHECK_URL_LIVE = check_url_live
 
 
 @app.get("/")
