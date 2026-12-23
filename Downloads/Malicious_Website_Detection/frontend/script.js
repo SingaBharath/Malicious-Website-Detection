@@ -162,9 +162,12 @@ document.addEventListener('DOMContentLoaded', () => {
         aiCheckContent.innerHTML = '';
         if (data.ai_check) {
             const ai = data.ai_check;
+            const okChecks = Array.isArray(ai.checks)
+                ? ai.checks.filter((c) => c.status === 'ok' && c.summary)
+                : [];
             if (ai.enabled) {
                 const header = document.createElement('p');
-                const providers = (ai.providers_used || []).join(', ') || 'configured provider';
+                const providers = (ai.providers_used || []).join(', ') || 'online checks';
                 const verdictText = ai.verdict ? ai.verdict.toUpperCase() : 'UNAVAILABLE';
                 header.textContent = `Verdict (${providers}): ${verdictText}`;
                 aiCheckContent.appendChild(header);
@@ -173,7 +176,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     typeP.textContent = `Site Type: ${ai.site_type}`;
                     aiCheckContent.appendChild(typeP);
                 }
-                if (ai.summary) {
+                if (okChecks.length > 0) {
+                    okChecks.forEach((chk) => {
+                        const p = document.createElement('p');
+                        p.textContent = `[${chk.provider.toUpperCase()}] ${chk.summary}`;
+                        aiCheckContent.appendChild(p);
+                    });
+                } else if (ai.summary) {
                     const sumP = document.createElement('p');
                     sumP.textContent = ai.summary;
                     aiCheckContent.appendChild(sumP);

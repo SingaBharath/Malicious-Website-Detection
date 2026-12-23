@@ -455,9 +455,9 @@ def build_analysis_details(
             details.append("No high-risk phishing, malware, piracy, or defacement indicators found.")
 
     if ai_result.get("enabled") and ai_result.get("providers_used"):
-        details.append(
-            f"Online check ({', '.join(ai_result['providers_used'])}): {ai_result.get('summary', '')}"
-        )
+        for chk in ai_result.get("checks", []):
+            if chk.get("status") == "ok" and chk.get("summary"):
+                details.append(f"[{chk['provider'].upper()}] {chk['summary']}")
 
     return details
 
@@ -646,13 +646,13 @@ def predict_url(request: URLRequest):
             detail=f"The website '{url}' does not exist or is unreachable. Please check the URL for typos or extra characters.",
         )
 
-    # Independent online AI / Threat-Intel second opinion (runs only when API keys are set)
+    # Independent online open threat-intel / RDAP / TLS / optional AI check
     ai_result = run_online_ai_checks(live_url, live_info)
     if ai_result.get("enabled") and ai_result.get("verdict") and ai_result.get("is_safe") is False:
         threat_intel_hit = any(
             c.get("status") == "ok"
             and c.get("is_safe") is False
-            and c.get("provider") in ("google_safe_browsing", "virustotal")
+            and c.get("provider") in ("openphish", "google_safe_browsing", "virustotal")
             for c in ai_result.get("checks", [])
         )
         if threat_intel_hit or float(ai_result.get("confidence", 0.0)) >= 0.75:
@@ -663,7 +663,7 @@ def predict_url(request: URLRequest):
             class_probs[ai_pred] = ai_conf
             ml_out["probs"] = np.array([class_probs.get(c, 0.0) for c in label_encoder.classes_])
             prediction_label = ai_pred
-            note = ai_result.get("summary") or f"Online AI check flagged this URL as {ai_pred}."
+            note = ai_result.get("summary") or f"Online threat check flagged this URL as {ai_pred}."
 
     threat_score = float(max(ml_out["probs"]) * 100)
     is_safe = prediction_label == "benign"
