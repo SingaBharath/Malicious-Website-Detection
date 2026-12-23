@@ -37,15 +37,16 @@
                     <div id="category-bars"></div>
                 </div>
 
-                <div class="detail-card">
-                    <p><strong>Website &amp; Scan Details:</strong></p>
-                    <ul id="analysis-details" class="details-list"></ul>
+                <div id="live-checks-card" class="detail-card hidden">
+                    <p><strong>Live Site Checks:</strong></p>
+                    <div id="live-checks-rows"></div>
+                    <p id="live-checks-note" class="check-footnote hidden"></p>
                 </div>
 
-                <div id="ai-check-card" class="detail-card hidden">
-                    <p><strong>Online AI / Threat Check:</strong></p>
-                    <div id="ai-check-content" class="ai-check-content"></div>
-                </div>
+                <details id="tech-details-card" class="detail-card tech-details hidden">
+                    <summary>Technical details</summary>
+                    <ul id="analysis-details" class="details-list"></ul>
+                </details>
 
                 <div id="security-warning" class="security-warning"></div>
             </div>

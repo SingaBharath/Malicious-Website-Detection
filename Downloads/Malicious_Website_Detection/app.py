@@ -454,11 +454,6 @@ def build_analysis_details(
         if prediction_label == "benign":
             details.append("No high-risk phishing, malware, piracy, or defacement indicators found.")
 
-    if ai_result.get("enabled") and ai_result.get("providers_used"):
-        for chk in ai_result.get("checks", []):
-            if chk.get("status") == "ok" and chk.get("summary"):
-                details.append(f"[{chk['provider'].upper()}] {chk['summary']}")
-
     return details
 
 

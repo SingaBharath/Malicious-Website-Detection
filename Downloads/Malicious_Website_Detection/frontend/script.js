@@ -5,10 +5,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const results     = document.getElementById('results');
     const resultStatus   = document.getElementById('result-status');
     const scoreText      = document.getElementById('score-text');
-    const categoryBars   = document.getElementById('category-bars');
+    const categoryBars    = document.getElementById('category-bars');
+    const liveChecksCard  = document.getElementById('live-checks-card');
+    const liveChecksRows  = document.getElementById('live-checks-rows');
+    const liveChecksNote  = document.getElementById('live-checks-note');
+    const techDetailsCard = document.getElementById('tech-details-card');
     const analysisDetails = document.getElementById('analysis-details');
-    const aiCheckCard    = document.getElementById('ai-check-card');
-    const aiCheckContent = document.getElementById('ai-check-content');
     const securityWarning = document.getElementById('security-warning');
 
     // Show inline error message below input
@@ -146,55 +148,111 @@ document.addEventListener('DOMContentLoaded', () => {
             categoryBars.appendChild(row);
         });
 
-        analysisDetails.innerHTML = '';
-        const detailsList = Array.isArray(data.analysis_details) ? data.analysis_details : [];
-        if (data.site_info && data.site_info.description) {
-            const descLi = document.createElement('li');
-            descLi.textContent = `Description: ${data.site_info.description}`;
-            analysisDetails.appendChild(descLi);
+        function addCheckRow(label, value) {
+            const row = document.createElement('div');
+            row.className = 'check-row';
+            const lbl = document.createElement('span');
+            lbl.className = 'check-label';
+            lbl.textContent = label;
+            const val = document.createElement('span');
+            val.className = 'check-value';
+            val.textContent = value;
+            row.appendChild(lbl);
+            row.appendChild(val);
+            liveChecksRows.appendChild(row);
         }
-        detailsList.forEach((item) => {
-            const li = document.createElement('li');
-            li.textContent = item;
-            analysisDetails.appendChild(li);
-        });
 
-        aiCheckContent.innerHTML = '';
-        if (data.ai_check) {
-            const ai = data.ai_check;
-            const okChecks = Array.isArray(ai.checks)
-                ? ai.checks.filter((c) => c.status === 'ok' && c.summary)
-                : [];
-            if (ai.enabled) {
-                const header = document.createElement('p');
-                const providers = (ai.providers_used || []).join(', ') || 'online checks';
-                const verdictText = ai.verdict ? ai.verdict.toUpperCase() : 'UNAVAILABLE';
-                header.textContent = `Verdict (${providers}): ${verdictText}`;
-                aiCheckContent.appendChild(header);
-                if (ai.site_type) {
-                    const typeP = document.createElement('p');
-                    typeP.textContent = `Site Type: ${ai.site_type}`;
-                    aiCheckContent.appendChild(typeP);
-                }
-                if (okChecks.length > 0) {
-                    okChecks.forEach((chk) => {
-                        const p = document.createElement('p');
-                        p.textContent = `[${chk.provider.toUpperCase()}] ${chk.summary}`;
-                        aiCheckContent.appendChild(p);
-                    });
-                } else if (ai.summary) {
-                    const sumP = document.createElement('p');
-                    sumP.textContent = ai.summary;
-                    aiCheckContent.appendChild(sumP);
-                }
-            } else if (ai.summary) {
-                const noteP = document.createElement('p');
-                noteP.textContent = ai.summary;
-                aiCheckContent.appendChild(noteP);
+        // Clean, non-duplicative live site & online security checks
+        liveChecksRows.innerHTML = '';
+        liveChecksNote.textContent = '';
+        liveChecksNote.classList.add('hidden');
+        let hasCheckRows = false;
+
+        if (data.site_info) {
+            if (data.site_info.title) {
+                addCheckRow('Page Title', data.site_info.title);
+                hasCheckRows = true;
             }
-            aiCheckCard.classList.remove('hidden');
+            if (data.site_info.status_code !== null && data.site_info.status_code !== undefined) {
+                const statusLabel = data.site_info.live_status === 'reachable'
+                    ? `${data.site_info.status_code} (Live)`
+                    : `${data.site_info.status_code}`;
+                addCheckRow('HTTP Status', statusLabel);
+                hasCheckRows = true;
+            }
+            if (data.site_info.redirected_domain && data.site_info.final_url) {
+                addCheckRow('Redirects To', data.site_info.final_url);
+                hasCheckRows = true;
+            }
+        }
+
+        if (data.ai_check && Array.isArray(data.ai_check.checks)) {
+            const okChecks = data.ai_check.checks.filter((c) => c.status === 'ok');
+            okChecks.forEach((chk) => {
+                if (chk.provider === 'openphish') {
+                    const txt = chk.is_safe === false
+                        ? 'LISTED — active phishing site'
+                        : 'Not listed in active phishing feed';
+                    addCheckRow('Phishing Feed', txt);
+                    hasCheckRows = true;
+                } else if (chk.provider === 'rdap' && (chk.registered_date || chk.registrar)) {
+                    const ageTxt = chk.age_days !== null && chk.age_days !== undefined
+                        ? (chk.age_days >= 365 ? `${Math.floor(chk.age_days / 365)} yrs` : `${chk.age_days} days (NEW)`)
+                        : '';
+                    const parts = [ageTxt, chk.registered_date ? `since ${chk.registered_date}` : '', chk.registrar ? `(${chk.registrar})` : '']
+                        .filter(Boolean)
+                        .join(' ');
+                    addCheckRow('Domain Age', parts);
+                    hasCheckRows = true;
+                } else if (chk.provider === 'tls_ssl') {
+                    let sslTxt = chk.is_safe === false ? 'Invalid / Untrusted' : 'Valid';
+                    if (chk.issuer) sslTxt += ` (${chk.issuer}`;
+                    if (chk.days_left !== null && chk.days_left !== undefined) {
+                        sslTxt += chk.issuer ? `, ${chk.days_left}d left)` : ` (${chk.days_left}d left)`;
+                    } else if (chk.issuer) {
+                        sslTxt += ')';
+                    }
+                    addCheckRow('SSL Certificate', sslTxt);
+                    hasCheckRows = true;
+                } else if (chk.provider === 'google_safe_browsing') {
+                    addCheckRow('Safe Browsing', chk.is_safe === false ? 'THREAT FLAGGED' : 'No threats found');
+                    hasCheckRows = true;
+                } else if (chk.provider === 'virustotal') {
+                    addCheckRow('VirusTotal', chk.summary || (chk.is_safe === false ? 'Threat flagged' : 'Clean'));
+                    hasCheckRows = true;
+                } else if (chk.provider === 'gemini') {
+                    const aiText = chk.site_type ? `${chk.site_type} — ${chk.summary || ''}` : (chk.summary || '');
+                    addCheckRow('AI Opinion', aiText.trim());
+                    hasCheckRows = true;
+                }
+            });
+        }
+
+        if (hasCheckRows) {
+            liveChecksCard.classList.remove('hidden');
+            if (!data.is_safe) {
+                liveChecksNote.textContent = 'Note: An old domain or valid SSL certificate does not make downloads or links safe.';
+                liveChecksNote.classList.remove('hidden');
+            }
         } else {
-            aiCheckCard.classList.add('hidden');
+            liveChecksCard.classList.add('hidden');
+        }
+
+        // Collapsible technical details (hidden by default to keep UI clean)
+        analysisDetails.innerHTML = '';
+        const detailsList = Array.isArray(data.analysis_details)
+            ? data.analysis_details.filter((item) => !String(item).startsWith('Page title:') && !String(item).startsWith('Live HTTP status:'))
+            : [];
+        if (detailsList.length > 0) {
+            detailsList.forEach((item) => {
+                const li = document.createElement('li');
+                li.textContent = item;
+                analysisDetails.appendChild(li);
+            });
+            techDetailsCard.open = false;
+            techDetailsCard.classList.remove('hidden');
+        } else {
+            techDetailsCard.classList.add('hidden');
         }
 
         securityWarning.textContent = data.is_safe

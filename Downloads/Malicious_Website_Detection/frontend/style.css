@@ -95,16 +95,33 @@ input {
 .details-list li {
     margin-bottom: 0.25rem;
 }
-.ai-check-content {
-    margin-top: 0.5rem;
-    padding: 0.65rem 0.8rem;
-    border: 1px dashed #000000;
+.check-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    border-bottom: 1px dashed #000000;
+    padding: 0.3rem 0;
     font-size: 0.85rem;
-    line-height: 1.45;
 }
-.ai-check-content p {
-    margin: 0.2rem 0;
-    font-size: 0.85rem;
+.check-label {
+    font-weight: bold;
+    white-space: nowrap;
+}
+.check-value {
+    text-align: right;
+    word-break: break-word;
+}
+.check-footnote {
+    margin-top: 0.5rem;
+    font-size: 0.78rem;
+    font-style: italic;
+    opacity: 0.8;
+}
+.tech-details summary {
+    cursor: pointer;
+    font-weight: bold;
+    font-size: 0.9rem;
+    padding: 0.25rem 0;
 }
 .scan-note {
     font-size: 0.85rem;
