@@ -169,7 +169,18 @@ document.addEventListener('DOMContentLoaded', () => {
         let hasCheckRows = false;
 
         if (data.site_info) {
-            if (data.site_info.title) {
+            if (data.site_info.domain) {
+                addCheckRow('Domain', data.site_info.domain);
+                hasCheckRows = true;
+            }
+            if (data.site_info.domain_type) {
+                addCheckRow('Domain Type', data.site_info.domain_type);
+                hasCheckRows = true;
+            }
+            if (data.site_info.about_site) {
+                addCheckRow('About Website', data.site_info.about_site);
+                hasCheckRows = true;
+            } else if (data.site_info.title) {
                 addCheckRow('Page Title', data.site_info.title);
                 hasCheckRows = true;
             }

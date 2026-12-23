@@ -24,6 +24,8 @@ from features import (
     FEATURE_NAMES,
     SUSPICIOUS_TLDS,
     TRUSTED_TLDS,
+    describe_domain,
+    describe_website,
     detect_high_precision_threat,
     extract_features,
     is_trusted_domain,
@@ -72,6 +74,16 @@ _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _META_DESC_RE = re.compile(
     r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']'
     r'|<meta[^>]+content=["\'](.*?)["\'][^>]+name=["\']description["\']',
+    re.IGNORECASE | re.DOTALL,
+)
+_OG_DESC_RE = re.compile(
+    r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\'](.*?)["\']'
+    r'|<meta[^>]+content=["\'](.*?)["\'][^>]+property=["\']og:description["\']',
+    re.IGNORECASE | re.DOTALL,
+)
+_OG_SITE_RE = re.compile(
+    r'<meta[^>]+property=["\']og:site_name["\'][^>]+content=["\'](.*?)["\']'
+    r'|<meta[^>]+content=["\'](.*?)["\'][^>]+property=["\']og:site_name["\']',
     re.IGNORECASE | re.DOTALL,
 )
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -285,6 +297,15 @@ def inspect_live_site(url: str, fetch_metadata: bool = True) -> Dict[str, Any]:
                         if d_match:
                             raw_desc = d_match.group(1) or d_match.group(2) or ""
                             info["description"] = _clean_html_text(raw_desc, 260)
+                        if not info["description"]:
+                            og_d = _OG_DESC_RE.search(body)
+                            if og_d:
+                                raw_og_d = og_d.group(1) or og_d.group(2) or ""
+                                info["description"] = _clean_html_text(raw_og_d, 260)
+                        og_s = _OG_SITE_RE.search(body)
+                        if og_s:
+                            raw_og_s = og_s.group(1) or og_s.group(2) or ""
+                            info["site_name"] = _clean_html_text(raw_og_s, 100)
                         info["content_hit"] = _scan_page_text_signals(info["title"], info["description"])
     except httpx.ConnectError:
         info["live_status"] = "not_found" if _has_internet_dns() else "unknown"
@@ -366,7 +387,14 @@ def _has_hard_risk_signal(num_vec: List[float]) -> bool:
     return any(num_vec[_FEATURE_INDEX[col]] > 0 for col in risk_cols)
 
 
-def _public_site_info(info: Dict[str, Any]) -> Dict[str, Any]:
+def _public_site_info(
+    info: Dict[str, Any],
+    url: str = "",
+    prediction_label: str = "benign",
+    ai_result: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    dom_info = describe_domain(url) if url else {"domain": "", "registered_domain": "", "domain_type": ""}
+    about_site = describe_website(url, prediction_label, info, ai_result) if url else ""
     return {
         "live_status": info.get("live_status", "unknown"),
         "status_code": info.get("status_code"),
@@ -374,6 +402,11 @@ def _public_site_info(info: Dict[str, Any]) -> Dict[str, Any]:
         "redirected_domain": bool(info.get("redirected_domain", False)),
         "title": info.get("title", ""),
         "description": info.get("description", ""),
+        "site_name": info.get("site_name", ""),
+        "domain": dom_info["domain"],
+        "registered_domain": dom_info["registered_domain"],
+        "domain_type": dom_info["domain_type"],
+        "about_site": about_site,
     }
 
 
@@ -524,7 +557,7 @@ def predict_url(request: URLRequest):
             },
             "note": "Verified trusted domain.",
             "analysis_details": details,
-            "site_info": _public_site_info(live_info),
+            "site_info": _public_site_info(live_info, url, "benign", ai_result),
             "ai_check": ai_result,
         }
 
@@ -549,7 +582,7 @@ def predict_url(request: URLRequest):
             "class_probabilities": probs,
             "note": rule_hit["reason"],
             "analysis_details": details,
-            "site_info": _public_site_info(empty_live),
+            "site_info": _public_site_info(empty_live, url, pred_cls, ai_result),
             "ai_check": ai_result,
         }
 
@@ -583,7 +616,7 @@ def predict_url(request: URLRequest):
             "is_safe": False,
             "note": f"ML model detected high-confidence {prediction_label} patterns.",
             "analysis_details": details,
-            "site_info": _public_site_info(empty_live),
+            "site_info": _public_site_info(empty_live, url, prediction_label, ai_result),
             "ai_check": ai_result,
         }
 
@@ -672,7 +705,7 @@ def predict_url(request: URLRequest):
         "is_safe": is_safe,
         "note": note,
         "analysis_details": details,
-        "site_info": _public_site_info(live_info),
+        "site_info": _public_site_info(live_info, url, prediction_label, ai_result),
         "ai_check": ai_result,
     }
 

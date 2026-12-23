@@ -3,7 +3,7 @@
 import math
 import re
 from collections import Counter
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 # Pre-compiled regexes for fast extraction across 640k+ URLs
@@ -607,3 +607,195 @@ def detect_high_precision_threat(url: str) -> Optional[Dict[str, str]]:
         }
 
     return None
+
+
+_TLD_DESCRIPTIONS: Dict[str, str] = {
+    "com": "Commercial website (.com)",
+    "org": "Organization / non-profit (.org)",
+    "net": "Network / internet service (.net)",
+    "gov": "Official US government (.gov)",
+    "edu": "Educational / university (.edu)",
+    "mil": "Military (.mil)",
+    "int": "International organization (.int)",
+    "info": "Informational website (.info)",
+    "biz": "Business website (.biz)",
+    "dev": "Developer / software project (.dev)",
+    "app": "Web or mobile app (.app)",
+    "ai": "AI / tech domain (.ai — Anguilla ccTLD)",
+    "io": "Tech / startup domain (.io — British Indian Ocean Territory ccTLD)",
+    "tech": "Technology website (.tech)",
+    "shop": "Online shopping / store (.shop)",
+    "store": "Online store (.store)",
+    "blog": "Blog / publishing site (.blog)",
+    "news": "News / media site (.news)",
+    "cloud": "Cloud / hosting service (.cloud)",
+    "co": "Commercial / company (.co — Colombia ccTLD)",
+    "me": "Personal / brand site (.me — Montenegro ccTLD)",
+    "tv": "Video / streaming (.tv — Tuvalu ccTLD)",
+    "gg": "Gaming / community (.gg — Guernsey ccTLD)",
+    "to": "Country domain (.to — Tonga ccTLD)",
+    "cc": "Country domain (.cc — Cocos Islands ccTLD)",
+    "in": "India country domain (.in)",
+    "co.in": "India commercial domain (.co.in)",
+    "gov.in": "Official India government (.gov.in)",
+    "nic.in": "India National Informatics Centre (.nic.in)",
+    "ac.in": "India academic / university (.ac.in)",
+    "uk": "United Kingdom domain (.uk)",
+    "co.uk": "United Kingdom commercial (.co.uk)",
+    "org.uk": "United Kingdom organization (.org.uk)",
+    "ac.uk": "United Kingdom university (.ac.uk)",
+    "gov.uk": "Official UK government (.gov.uk)",
+    "us": "United States domain (.us)",
+    "de": "Germany domain (.de)",
+    "fr": "France domain (.fr)",
+    "jp": "Japan domain (.jp)",
+    "cn": "China domain (.cn)",
+    "ru": "Russia domain (.ru)",
+    "br": "Brazil domain (.br)",
+    "com.br": "Brazil commercial (.com.br)",
+    "au": "Australia domain (.au)",
+    "com.au": "Australia commercial (.com.au)",
+    "ca": "Canada domain (.ca)",
+    "sg": "Singapore domain (.sg)",
+    "za": "South Africa domain (.za)",
+    "co.za": "South Africa commercial (.co.za)",
+    "nl": "Netherlands domain (.nl)",
+    "es": "Spain domain (.es)",
+    "it": "Italy domain (.it)",
+    "pl": "Poland domain (.pl)",
+    "se": "Sweden domain (.se)",
+    "kr": "South Korea domain (.kr)",
+    "ch": "Switzerland domain (.ch)",
+    "eu": "European Union domain (.eu)",
+    "id": "Indonesia domain (.id)",
+    "my": "Malaysia domain (.my)",
+    "pk": "Pakistan domain (.pk)",
+    "bd": "Bangladesh domain (.bd)",
+    "site": "General / low-cost domain (.site — commonly abused for spam/clones)",
+    "xyz": "General / low-cost domain (.xyz — commonly abused for spam/clones)",
+    "online": "General website (.online — sometimes abused for spam/clones)",
+    "top": "Low-cost domain (.top — frequently abused for phishing/spam)",
+    "tk": "Free high-risk domain (.tk — frequently used for phishing)",
+    "ml": "Free high-risk domain (.ml — frequently used for phishing)",
+    "ga": "Free high-risk domain (.ga — frequently used for phishing)",
+    "cf": "Free high-risk domain (.cf — frequently used for phishing)",
+    "gq": "Free high-risk domain (.gq — frequently used for phishing)",
+    "pw": "Low-cost high-risk domain (.pw — often used for phishing/malware)",
+    "click": "High-risk domain (.click — often used in phishing/adware)",
+    "loan": "High-risk domain (.loan — often used in scams/phishing)",
+    "buzz": "High-risk domain (.buzz — often used in spam/phishing)",
+    "icu": "Low-cost high-risk domain (.icu — often used in phishing)",
+    "download": "Download-focused domain (.download — frequently used for malware)",
+}
+
+_KNOWN_PIRACY_DESCRIPTIONS: Dict[str, str] = {
+    "fitgirl": "Cracked PC game repack site offering compressed unofficial copies of paid games; clones and downloads carry malware/trojan risk.",
+    "dodi": "Cracked PC game repack site offering unofficial versions of paid games; carries malware/fake-installer risk.",
+    "oceanofgames": "Pirated PC game download site widely flagged for bundling adware and malware in installers.",
+    "steamunlocked": "Unofficial cracked PC game download site; redirected downloads frequently distribute malware.",
+    "steamrip": "Unofficial pre-installed cracked PC game download site; carries malware/copyright risk.",
+    "skidrow": "Game piracy/crack site claiming scene releases; clones commonly distribute trojans and info-stealers.",
+    "igg-games": "Pirated PC game download site frequently flagged for adware/malware bundles.",
+    "igggames": "Pirated PC game download site frequently flagged for adware/malware bundles.",
+    "getintopc": "Cracked/unofficial Windows software download site; cracked installers can contain trojans.",
+    "apunkagames": "Unofficial cracked PC game download site; carries malware/adware risk.",
+    "thepiratebay": "Public torrent index hosting pirated movies, games, and cracked software; unverified files often contain malware.",
+    "1337x": "Public torrent index hosting pirated media, games, and software; unverified downloads carry malware risk.",
+    "rarbg": "Torrent index associated with pirated media/software; clones carry phishing/malware risk.",
+    "apkmody": "Unofficial modded Android APK download site; modified apps can contain hidden malware/spyware.",
+    "liteapks": "Unofficial modded Android APK download site; carries malware/spyware risk.",
+    "moddroid": "Unofficial modded Android APK download site; carries malware/spyware risk.",
+    "happymod": "Unofficial modded Android APK store; modified APKs carry malware/adware risk.",
+}
+
+
+def describe_domain(url: str) -> Dict[str, str]:
+    """Return human-readable domain name, registered domain, and domain type description."""
+    host, _, _, _, _ = normalize_and_parse(url)
+    is_ip = 1 if _RE_IPV4.match(host) else 0
+    if is_ip:
+        return {
+            "domain": host,
+            "registered_domain": host,
+            "domain_type": "Direct IPv4 address (no registered domain name)",
+        }
+
+    tld, reg_label, subdomain, _, _ = _split_host_parts(host, is_ip)
+    reg_domain = f"{reg_label}.{tld}" if tld and reg_label else host
+    domain_display = f"{host} (subdomain of {reg_domain})" if subdomain else reg_domain
+
+    tld_lower = tld.lower()
+    if tld_lower in _TLD_DESCRIPTIONS:
+        desc = _TLD_DESCRIPTIONS[tld_lower]
+    elif tld_lower.startswith("xn--"):
+        desc = f"Internationalized punycode domain (.{tld_lower})"
+    elif "." in tld_lower:
+        last = tld_lower.rsplit(".", 1)[-1]
+        base = _TLD_DESCRIPTIONS.get(last, f"Country/regional extension (.{last})")
+        desc = f"{base} — second-level .{tld_lower}"
+    elif len(tld_lower) == 2 and tld_lower.isalpha():
+        desc = f"Country-code domain (.{tld_lower})"
+    elif tld_lower in SUSPICIOUS_TLDS:
+        desc = f"High-risk / low-cost domain (.{tld_lower} — often used for phishing/spam)"
+    elif tld_lower:
+        desc = f"Generic top-level domain (.{tld_lower})"
+    else:
+        desc = "Unknown domain type"
+
+    return {
+        "domain": domain_display,
+        "registered_domain": reg_domain,
+        "domain_type": desc,
+    }
+
+
+def describe_website(
+    url: str,
+    prediction_label: str,
+    live_info: Optional[Dict[str, Any]] = None,
+    ai_result: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Return a plain-English summary of what the website/app contains."""
+    # 1. If Gemini AI provided a description, prefer it (richest context)
+    if ai_result and isinstance(ai_result.get("checks"), list):
+        for chk in ai_result["checks"]:
+            if chk.get("provider") == "gemini" and chk.get("status") == "ok":
+                stype = (chk.get("site_type") or "").strip()
+                ssum = (chk.get("summary") or "").strip()
+                if stype and ssum:
+                    return f"{stype} — {ssum}"
+                if ssum or stype:
+                    return stype or ssum
+
+    host, path, _, _, _ = normalize_and_parse(url)
+
+    # 2. Live page metadata (title + description / og:description)
+    title = ((live_info or {}).get("title") or "").strip()
+    desc = ((live_info or {}).get("description") or "").strip()
+    site_name = ((live_info or {}).get("site_name") or "").strip()
+
+    # 3. Specific description for known piracy / crack / repack sites (even when HTML isn't fetched)
+    if prediction_label == "malware":
+        for key, text in _KNOWN_PIRACY_DESCRIPTIONS.items():
+            if key in host:
+                return text
+
+    if title and desc:
+        if title.lower() in desc.lower():
+            return desc
+        return f"{title} — {desc}"
+    if desc:
+        return f"{site_name}: {desc}" if site_name and site_name.lower() not in desc.lower() else desc
+    if title:
+        return title
+
+    # 4. Honest fallback when live metadata wasn't available
+    if prediction_label == "malware":
+        if any(path.lower().endswith(ext) for ext in MALWARE_EXTS):
+            return "Direct link to an executable/installable file; may contain malware or unwanted software."
+        return "Flagged as a high-risk software, cracked download, or malware distribution URL."
+    if prediction_label == "phishing":
+        return "Suspected phishing or spoofed login/account page designed to steal user credentials."
+    if prediction_label == "defacement":
+        return "Matches patterns of a hacked or altered (defaced) web page."
+    return "Website content description unavailable (site blocked automated metadata fetch or is offline)."
